@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Activity,
+  Building2,
   ClipboardList,
   LogOut,
   Monitor,
@@ -13,7 +14,7 @@ import {
 import { BrandLogo } from './BrandLogo';
 import { BackupOverviewDto, HealthResponse, StoreSettingsDto, TerminalDto, UserAccountDto } from '../types';
 
-export type AppView = 'pos' | 'purchases' | 'inventory' | 'sales' | 'settings';
+export type AppView = 'pos' | 'purchases' | 'inventory' | 'sales' | 'settings' | 'platform';
 
 interface TopBarProps {
   activeView: AppView;
@@ -40,12 +41,16 @@ export const TopBar: React.FC<TopBarProps> = ({
   backupOverview,
   onLogout,
 }) => {
+  const isSuperAdmin = user.role === 'SUPER_ADMIN';
+
   const navItems: Array<{
     id: AppView;
     label: string;
     icon: React.ReactNode;
     adminOnly?: boolean;
+    superAdminOnly?: boolean;
   }> = [
+    { id: 'platform', label: 'Platform SaaS', icon: <Building2 className="w-4 h-4" />, superAdminOnly: true },
     { id: 'pos', label: 'POS Billing', icon: <Receipt className="w-4 h-4" /> },
     { id: 'purchases', label: 'Purchase Entry', icon: <Truck className="w-4 h-4" /> },
     { id: 'inventory', label: 'Inventory & Expiry', icon: <Package className="w-4 h-4" /> },
@@ -53,18 +58,26 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'settings', label: 'Store & Backups', icon: <Settings className="w-4 h-4" />, adminOnly: true },
   ];
 
+  const visibleNavItems = navItems.filter((item) => {
+    if (isSuperAdmin) return Boolean(item.superAdminOnly);
+    if (item.superAdminOnly) return false;
+    return !item.adminOnly || user.role === 'ADMIN';
+  });
+
   const dbUp = health?.database === 'UP';
   const backupHealthy = backupOverview?.latestBackup?.status === 'COMPLETED';
   const healthDotColor = !dbUp
     ? 'bg-[#B91C1C]'
-    : backupHealthy
+    : isSuperAdmin || backupHealthy
       ? 'bg-[#047857]'
       : 'bg-[#B45309]';
   const healthLabel = !dbUp
     ? 'DB Offline'
-    : backupHealthy
-      ? 'DB & Backup OK'
-      : 'DB Online · Snapshot Pending';
+    : isSuperAdmin
+      ? 'Platform DB Online'
+      : backupHealthy
+        ? 'DB & Backup OK'
+        : 'DB Online · Snapshot Pending';
 
   return (
     <header className="sticky top-0 z-30 bg-white border-b border-[#E2E8F0]">
@@ -82,19 +95,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
           <div className="leading-tight min-w-0">
             <div className="text-sm font-semibold text-[#0F172A] truncate max-w-[180px] sm:max-w-[230px]">
-              {storeSettings.storeName}
+              {isSuperAdmin ? 'PharmaFlow SaaS Console' : storeSettings.storeName}
             </div>
             <div className="hidden xl:block text-[10px] text-[#64748B] tracking-wide uppercase">
-              FY {storeSettings.fiscalYearCode} · {storeSettings.receiptPaperSize}
+              {isSuperAdmin
+                ? 'MULTI-TENANT PLATFORM CONTROL'
+                : `@${storeSettings.tenantSlug} · FY ${storeSettings.fiscalYearCode} · ${storeSettings.receiptPaperSize}`}
             </div>
           </div>
         </div>
 
         {/* Center: Primary Navigation */}
         <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
-          {navItems
-            .filter((item) => !item.adminOnly || user.role === 'ADMIN')
-            .map((item) => {
+          {visibleNavItems.map((item) => {
               const active = activeView === item.id;
               return (
                 <button
@@ -144,26 +157,33 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
 
           {/* Active Terminal Selector */}
-          <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-white text-xs">
-            <Monitor className="w-3.5 h-3.5 text-[#0F766E]" />
-            <select
-              aria-label="Active Terminal"
-              value={terminalCode}
-              onChange={(e) => onSwitchTerminal(e.target.value)}
-              className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer"
-            >
-              {terminals
-                .filter((t) => t.active)
-                .map((t) => (
-                  <option key={t.code} value={t.code}>
-                    {t.code}
-                  </option>
-                ))}
-              {!terminals.some((t) => t.code === terminalCode) && (
-                <option value={terminalCode}>{terminalCode}</option>
-              )}
-            </select>
-          </div>
+          {isSuperAdmin ? (
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#0F766E]">
+              <Monitor className="w-3.5 h-3.5" />
+              <span>Platform-Console</span>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-white text-xs">
+              <Monitor className="w-3.5 h-3.5 text-[#0F766E]" />
+              <select
+                aria-label="Active Terminal"
+                value={terminalCode}
+                onChange={(e) => onSwitchTerminal(e.target.value)}
+                className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer"
+              >
+                {terminals
+                  .filter((t) => t.active)
+                  .map((t) => (
+                    <option key={t.code} value={t.code}>
+                      {t.code}
+                    </option>
+                  ))}
+                {!terminals.some((t) => t.code === terminalCode) && (
+                  <option value={terminalCode}>{terminalCode}</option>
+                )}
+              </select>
+            </div>
+          )}
 
           {/* User Badge + Logout */}
           <div className="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
@@ -191,9 +211,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Mobile / Small-Tablet Sub-Nav */}
       <nav className="flex md:hidden items-center gap-1 px-3 py-1.5 border-t border-[#E2E8F0] bg-[#F8FAFC] overflow-x-auto">
-        {navItems
-          .filter((item) => !item.adminOnly || user.role === 'ADMIN')
-          .map((item) => {
+        {visibleNavItems.map((item) => {
             const active = activeView === item.id;
             return (
               <button

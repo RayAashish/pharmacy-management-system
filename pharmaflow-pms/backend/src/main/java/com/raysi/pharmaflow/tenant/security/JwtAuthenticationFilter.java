@@ -1,8 +1,7 @@
 package com.raysi.pharmaflow.tenant.security;
 
-import com.raysi.pharmaflow.tenant.model.Terminal;
-
 import com.raysi.pharmaflow.common.security.AuthenticatedUser;
+import com.raysi.pharmaflow.common.security.TenantContext;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -30,20 +29,26 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String header = request.getHeader(HttpHeaders.AUTHORIZATION);
-        if (header != null && header.startsWith("Bearer ")) {
-            String token = header.substring(7).trim();
-            String terminalHeader = request.getHeader("X-Terminal-Code");
-            AuthenticatedUser principal = jwtService.parseAndValidate(token, terminalHeader);
-            if (principal != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-                var authToken = new UsernamePasswordAuthenticationToken(
-                        principal,
-                        null,
-                        principal.authorities()
-                );
-                SecurityContextHolder.getContext().setAuthentication(authToken);
+        try {
+            String header = request.getHeader(HttpHeaders.AUTHORIZATION);
+            if (header != null && header.startsWith("Bearer ")) {
+                String token = header.substring(7).trim();
+                String terminalHeader = request.getHeader("X-Terminal-Code");
+                AuthenticatedUser principal = jwtService.parseAndValidate(token, terminalHeader);
+                if (principal != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+                    var authToken = new UsernamePasswordAuthenticationToken(
+                            principal,
+                            null,
+                            principal.authorities()
+                    );
+                    SecurityContextHolder.getContext().setAuthentication(authToken);
+                    TenantContext.set(principal.tenantId(), principal.tenantSlug());
+                }
             }
+            filterChain.doFilter(request, response);
+        } finally {
+            TenantContext.clear();
+            SecurityContextHolder.clearContext();
         }
-        filterChain.doFilter(request, response);
     }
 }

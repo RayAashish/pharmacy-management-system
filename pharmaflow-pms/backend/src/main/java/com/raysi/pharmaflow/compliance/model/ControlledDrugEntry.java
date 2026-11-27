@@ -9,10 +9,12 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.UUID;
 
 @Entity
 @Table(name = "controlled_drug_entries")
@@ -21,6 +23,10 @@ public class ControlledDrugEntry {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
+
+    @TenantId
+    @Column(name = "tenant_id", nullable = false)
+    private @Nullable UUID tenantId;
 
     @Column(name = "bill_id", nullable = false)
     private Long billId = 0L;
@@ -89,6 +95,8 @@ public class ControlledDrugEntry {
     public ControlledDrugEntry() {}
 
     public @Nullable Long getId() { return id; }
+    public @Nullable UUID getTenantId() { return tenantId; }
+    public void setTenantId(@Nullable UUID tenantId) { this.tenantId = tenantId; }
     public Long getBillId() { return billId; }
     public void setBillId(Long billId) { this.billId = billId; }
     public String getInvoiceNumber() { return invoiceNumber; }

@@ -8,10 +8,12 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
 @Table(name = "catalog_items")
@@ -20,6 +22,10 @@ public class MedicineItem {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
+
+    @TenantId
+    @Column(name = "tenant_id", nullable = false)
+    private @Nullable UUID tenantId;
 
     @Column(name = "sku", nullable = false, unique = true, length = 40)
     private String sku = "";
@@ -72,6 +78,8 @@ public class MedicineItem {
     public MedicineItem() {}
 
     public @Nullable Long getId() { return id; }
+    public @Nullable UUID getTenantId() { return tenantId; }
+    public void setTenantId(@Nullable UUID tenantId) { this.tenantId = tenantId; }
     public String getSku() { return sku; }
     public void setSku(String sku) { this.sku = sku; }
     public @Nullable String getBarcode() { return barcode; }

@@ -2,25 +2,26 @@ package com.raysi.pharmaflow;
 
 import com.raysi.pharmaflow.backup.dto.BackupDtos;
 import com.raysi.pharmaflow.backup.service.BackupService;
-import com.raysi.pharmaflow.billing.model.BillStatus;
 import com.raysi.pharmaflow.billing.dto.BillingDtos;
-import com.raysi.pharmaflow.billing.service.BillingService;
+import com.raysi.pharmaflow.billing.model.BillStatus;
 import com.raysi.pharmaflow.billing.model.PaymentMode;
+import com.raysi.pharmaflow.billing.service.BillingService;
 import com.raysi.pharmaflow.catalog.dto.CatalogDtos;
-import com.raysi.pharmaflow.catalog.service.CatalogService;
 import com.raysi.pharmaflow.catalog.model.DosageForm;
 import com.raysi.pharmaflow.catalog.model.DrugSchedule;
 import com.raysi.pharmaflow.catalog.model.UnitType;
+import com.raysi.pharmaflow.catalog.service.CatalogService;
 import com.raysi.pharmaflow.common.event.AuditLogEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.ConcurrencyConflictException;
 import com.raysi.pharmaflow.common.exception.InsufficientStockException;
 import com.raysi.pharmaflow.common.security.AuthenticatedUser;
+import com.raysi.pharmaflow.common.security.TenantContext;
 import com.raysi.pharmaflow.compliance.dto.ComplianceDtos;
 import com.raysi.pharmaflow.compliance.service.ComplianceService;
 import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
-import com.raysi.pharmaflow.inventory.service.InventoryService;
 import com.raysi.pharmaflow.inventory.model.SellUnitMode;
+import com.raysi.pharmaflow.inventory.service.InventoryService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @ActiveProfiles("test")
 class ConcurrentBillingIntegrationTest {
 
+    private static final UUID TENANT_ID = TenantContext.DEFAULT_TENANT_ID;
+    private static final String TENANT_SLUG = TenantContext.DEFAULT_TENANT_SLUG;
+
     @Autowired
     private CatalogService catalogService;
 
@@ -72,7 +76,8 @@ class ConcurrentBillingIntegrationTest {
 
     @BeforeEach
     void setupSecurity() {
-        var user = new AuthenticatedUser(1L, "admin", "Dr. Elena Vance", "ADMIN", "Counter-1");
+        TenantContext.set(TENANT_ID, TENANT_SLUG);
+        var user = new AuthenticatedUser(1L, TENANT_ID, TENANT_SLUG, "admin", "Dr. Elena Vance", "ADMIN", "Counter-1");
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(user, null, user.authorities())
         );
@@ -81,6 +86,7 @@ class ConcurrentBillingIntegrationTest {
 
     @AfterEach
     void clearSecurity() {
+        TenantContext.clear();
         SecurityContextHolder.clearContext();
     }
 
@@ -103,7 +109,6 @@ class ConcurrentBillingIntegrationTest {
                 true
         ));
 
-        // Seed exactly 30 tablets (3 strips of 10) into a single batch.
         inventoryService.recordPurchase(new InventoryDtos.CreatePurchaseInvoiceRequest(
                 supplierId,
                 "PO-CONC-" + suffix,
@@ -131,7 +136,8 @@ class ConcurrentBillingIntegrationTest {
         for (int i = 0; i < threadCount; i++) {
             final int idx = i;
             futures.add(executor.submit(() -> {
-                var threadUser = new AuthenticatedUser(3L, "cashier", "Cashier " + idx, "CASHIER", "Counter-" + ((idx % 2) + 1));
+                TenantContext.set(TENANT_ID, TENANT_SLUG);
+                var threadUser = new AuthenticatedUser(3L, TENANT_ID, TENANT_SLUG, "cashier", "Cashier " + idx, "CASHIER", "Counter-" + ((idx % 2) + 1));
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(threadUser, null, threadUser.authorities())
                 );
@@ -153,6 +159,7 @@ class ConcurrentBillingIntegrationTest {
                 } catch (InsufficientStockException | ConcurrencyConflictException expected) {
                     rejected.incrementAndGet();
                 } finally {
+                    TenantContext.clear();
                     SecurityContextHolder.clearContext();
                 }
                 return null;
@@ -166,7 +173,6 @@ class ConcurrentBillingIntegrationTest {
         }
         executor.shutdown();
 
-        // Exactly 3 threads can obtain 10 tablets each from 30 available; 2 must be rejected cleanly.
         assertThat(succeeded.get()).isEqualTo(3);
         assertThat(rejected.get()).isEqualTo(2);
 
@@ -197,8 +203,6 @@ class ConcurrentBillingIntegrationTest {
                 true
         ));
 
-        // Batch A: 10 caps expiring in 15 days (near-expiry FEFO priority)
-        // Batch B: 30 caps expiring in 240 days
         inventoryService.recordPurchase(new InventoryDtos.CreatePurchaseInvoiceRequest(
                 supplierId,
                 "PO-FEFO-" + suffix,
@@ -216,7 +220,6 @@ class ConcurrentBillingIntegrationTest {
                 )
         ));
 
-        // 5 threads simultaneously buy 4 loose capsules each = 20 capsules total out of 40 available.
         int threadCount = 5;
         ExecutorService executor = Executors.newFixedThreadPool(threadCount);
         CountDownLatch ready = new CountDownLatch(threadCount);
@@ -227,7 +230,8 @@ class ConcurrentBillingIntegrationTest {
         for (int i = 0; i < threadCount; i++) {
             final int idx = i;
             futures.add(executor.submit(() -> {
-                var threadUser = new AuthenticatedUser(2L, "pharmacist", "Pharmacist", "PHARMACIST", "Counter-1");
+                TenantContext.set(TENANT_ID, TENANT_SLUG);
+                var threadUser = new AuthenticatedUser(2L, TENANT_ID, TENANT_SLUG, "pharmacist", "Pharmacist", "PHARMACIST", "Counter-1");
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(threadUser, null, threadUser.authorities())
                 );
@@ -247,6 +251,7 @@ class ConcurrentBillingIntegrationTest {
                     assertThat(bill.grandTotal()).isEqualByComparingTo("40.00");
                     succeeded.incrementAndGet();
                 } finally {
+                    TenantContext.clear();
                     SecurityContextHolder.clearContext();
                 }
                 return null;
@@ -264,7 +269,6 @@ class ConcurrentBillingIntegrationTest {
 
         InventoryDtos.InventoryItemSummaryDto summary = inventoryService.listInventory("FEFO-" + suffix, null, null).getFirst();
         assertThat(summary.totalAvailableBaseUnits()).isEqualTo(20L);
-        // Earliest batch MUST be fully exhausted (0) before LATER batch is touched (20 left out of 30)
         InventoryDtos.StockBatchDto early = summary.batches().stream()
                 .filter(b -> b.batchNumber().equals("EARLY-" + suffix))
                 .findFirst().orElseThrow();
@@ -294,19 +298,18 @@ class ConcurrentBillingIntegrationTest {
                 true
         ));
 
-        // Insert an expired batch (expiry_date = CURRENT_DATE) directly to simulate aged stock on shelf
         Long expiredBatchId = jdbcTemplate.queryForObject(
                 """
-                INSERT INTO stock_batches (item_id, batch_number, expiry_date, mrp_per_pack, purchase_rate_per_pack,
+                INSERT INTO stock_batches (tenant_id, item_id, batch_number, expiry_date, mrp_per_pack, purchase_rate_per_pack,
                     base_units_available, initial_base_units, units_per_pack_snapshot, version)
-                VALUES (?, ?, CURRENT_DATE, 50.00, 35.00, 20, 20, 10, 0) RETURNING id
+                VALUES (?, ?, ?, CURRENT_DATE, 50.00, 35.00, 20, 20, 10, 0) RETURNING id
                 """,
                 Long.class,
+                TENANT_ID,
                 item.id(),
                 "EXP-" + suffix
         );
 
-        // Add a valid non-expired batch too
         inventoryService.recordPurchase(new InventoryDtos.CreatePurchaseInvoiceRequest(
                 supplierId,
                 "PO-CTRL-" + suffix,
@@ -322,7 +325,6 @@ class ConcurrentBillingIntegrationTest {
                 "Jane Doe", 42, "Female", "+1-555-901-2233", "12 Oak St", "Dr. Alan Grant", "REG-9012"
         );
 
-        // Manual override onto expired batch must be blocked
         assertThatThrownBy(() -> billingService.finalizeBill(new BillingDtos.FinalizeBillRequest(
                 null, "Jane Doe", "", BigDecimal.ZERO, "", patientDetails,
                 List.of(new BillingDtos.BillLineRequest(item.id(), expiredBatchId, SellUnitMode.BASE_UNIT, 5, BigDecimal.ZERO)),
@@ -330,7 +332,6 @@ class ConcurrentBillingIntegrationTest {
         ))).isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("expired");
 
-        // Controlled item without patient details must be blocked before stock deduction
         assertThatThrownBy(() -> billingService.finalizeBill(new BillingDtos.FinalizeBillRequest(
                 null, "Jane Doe", "", BigDecimal.ZERO, "", null,
                 List.of(new BillingDtos.BillLineRequest(item.id(), null, SellUnitMode.BASE_UNIT, 4, BigDecimal.ZERO)),
@@ -338,7 +339,6 @@ class ConcurrentBillingIntegrationTest {
         ))).isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("mandatory");
 
-        // Finalize 3 loose tablets (50.00 * 3 / 10 = 15.00 + 13% tax = 16.95)
         BillingDtos.SalesBillDto finalized = billingService.finalizeBill(new BillingDtos.FinalizeBillRequest(
                 null, "Jane Doe", "+1-555-901-2233", BigDecimal.ZERO, "Verified Rx", patientDetails,
                 List.of(new BillingDtos.BillLineRequest(item.id(), null, SellUnitMode.BASE_UNIT, 3, BigDecimal.ZERO)),
@@ -352,7 +352,6 @@ class ConcurrentBillingIntegrationTest {
         assertThat(finalized.changeAmount()).isEqualByComparingTo("3.05");
         assertThat(finalized.items().getFirst().batchNumber()).isEqualTo("VAL-" + suffix);
 
-        // Verify Controlled Drug Register recorded it
         List<ComplianceDtos.ControlledDrugEntryDto> register = complianceService.searchControlledRegister(
                 finalized.invoiceNumber(), null, null
         );
@@ -360,14 +359,13 @@ class ConcurrentBillingIntegrationTest {
         assertThat(register.getFirst().status()).isEqualTo("DISPENSED");
         assertThat(register.getFirst().quantityDispensedBaseUnits()).isEqualTo(3L);
 
-        // Void the bill and verify stock + controlled register + audit log
         BillingDtos.SalesBillDto voided = billingService.voidBill(
                 finalized.id(), new BillingDtos.VoidBillRequest("Prescriber changed dosage strength")
         );
         assertThat(voided.status()).isEqualTo(BillStatus.VOIDED);
 
         InventoryDtos.InventoryItemSummaryDto afterVoid = inventoryService.listInventory("EXP-" + suffix, null, null).getFirst();
-        assertThat(afterVoid.totalAvailableBaseUnits()).isEqualTo(20L); // Valid batch restored from 17 back to 20
+        assertThat(afterVoid.totalAvailableBaseUnits()).isEqualTo(20L);
 
         List<ComplianceDtos.ControlledDrugEntryDto> registerAfterVoid = complianceService.searchControlledRegister(
                 finalized.invoiceNumber(), null, null
@@ -381,11 +379,13 @@ class ConcurrentBillingIntegrationTest {
     }
 
     @Test
-    void localSnapshotBackupCreatesVerifiedChecksumSnapshot() {
-        BackupDtos.BackupHistoryDto backup = backupService.triggerBackup("Automated test snapshot");
+    void localEncryptedSnapshotBackupCreatesVerifiedAes256ChecksumSnapshot() {
+        BackupDtos.BackupHistoryDto backup = backupService.triggerBackup("Automated test encrypted snapshot");
         assertThat(backup.status()).isEqualTo("COMPLETED");
+        assertThat(backup.encryptionAlgorithm()).isEqualTo("AES-256-GCM");
+        assertThat(backup.localStatus()).isEqualTo("LOCAL_SAVED");
         assertThat(backup.fileSizeBytes()).isGreaterThan(0L);
         assertThat(backup.sha256Checksum()).hasSize(64);
-        assertThat(backupService.loadSnapshotFile(backup.id()).resource().exists()).isTrue();
+        assertThat(backupService.loadEncryptedSnapshotFile(backup.id()).resource().exists()).isTrue();
     }
 }

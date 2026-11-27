@@ -39,7 +39,7 @@ class PosWorkflowApiIntegrationTest {
 
         mockMvc.perform(get("/api/v1/settings/public"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.storeName").value("PharmaFlow Retail Pharmacy"));
+                .andExpect(jsonPath("$.tenantSlug").value("kenish-medico"));
 
         // Login with Cashier PIN
         MvcResult cashierLogin = mockMvc.perform(post("/api/v1/auth/login")
@@ -50,6 +50,7 @@ class PosWorkflowApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.terminalCode").value("Counter-2"))
                 .andExpect(jsonPath("$.user.role").value("CASHIER"))
+                .andExpect(jsonPath("$.user.tenantSlug").value("kenish-medico"))
                 .andReturn();
 
         String cashierToken = objectMapper.readTree(cashierLogin.getResponse().getContentAsString())

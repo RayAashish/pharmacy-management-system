@@ -2,7 +2,10 @@ package com.raysi.pharmaflow.common.event;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.UUID;
+
 public record AuditLogEvent(
+        UUID tenantId,
         AuditActionType actionType,
         String entityType,
         String entityId,
@@ -17,6 +20,8 @@ public record AuditLogEvent(
         BILL_VOIDED,
         STOCK_ADJUSTED,
         PURCHASE_ADDED,
-        SETTINGS_UPDATED
+        SETTINGS_UPDATED,
+        BACKUP_CREATED,
+        BACKUP_RESTORED
     }
 }

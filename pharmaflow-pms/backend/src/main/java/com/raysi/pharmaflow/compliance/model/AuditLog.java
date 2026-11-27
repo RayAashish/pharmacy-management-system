@@ -10,9 +10,11 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.ColumnTransformer;
+import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
 @Table(name = "audit_logs")
@@ -21,6 +23,10 @@ public class AuditLog {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
+
+    @TenantId
+    @Column(name = "tenant_id", nullable = false)
+    private @Nullable UUID tenantId;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "action_type", nullable = false, length = 40)
@@ -55,6 +61,8 @@ public class AuditLog {
     public AuditLog() {}
 
     public @Nullable Long getId() { return id; }
+    public @Nullable UUID getTenantId() { return tenantId; }
+    public void setTenantId(@Nullable UUID tenantId) { this.tenantId = tenantId; }
     public AuditLogEvent.AuditActionType getActionType() { return actionType; }
     public void setActionType(AuditLogEvent.AuditActionType actionType) { this.actionType = actionType; }
     public String getEntityType() { return entityType; }

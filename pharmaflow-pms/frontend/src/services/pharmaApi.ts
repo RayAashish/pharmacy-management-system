@@ -18,9 +18,12 @@ import {
   MedicineItemDto,
   PaperSize,
   PaymentMode,
+  PlatformTenantSummaryDto,
   PosSearchItemDto,
   PublicStoreProfileDto,
   PurchaseInvoiceDto,
+  RegisterPharmacyRequest,
+  RestoreResultDto,
   SalesBillDto,
   SellUnitMode,
   StockAdjustmentDto,
@@ -37,12 +40,26 @@ import {
 export const pharmaApi = {
   health: () => apiClient.get<HealthResponse>('/api/v1/health'),
 
-  getPublicProfile: () => apiClient.get<PublicStoreProfileDto>('/api/v1/settings/public'),
+  getPublicProfile: (tenantSlug?: string) =>
+    apiClient.get<PublicStoreProfileDto>(
+      `/api/v1/settings/public${tenantSlug ? `?tenantSlug=${encodeURIComponent(tenantSlug)}` : ''}`
+    ),
 
-  getPublicTerminals: () => apiClient.get<TerminalDto[]>('/api/v1/terminals/public'),
+  getPublicTerminals: (tenantSlug?: string) =>
+    apiClient.get<TerminalDto[]>(
+      `/api/v1/terminals/public${tenantSlug ? `?tenantSlug=${encodeURIComponent(tenantSlug)}` : ''}`
+    ),
 
-  login: (payload: { username: string; password?: string; pin?: string; terminalCode: string }) =>
-    apiClient.post<LoginResponse>('/api/v1/auth/login', payload),
+  login: (payload: {
+    username: string;
+    password?: string;
+    pin?: string;
+    terminalCode?: string;
+    tenantSlug?: string;
+  }) => apiClient.post<LoginResponse>('/api/v1/auth/login', payload),
+
+  registerPharmacy: (payload: RegisterPharmacyRequest) =>
+    apiClient.post<LoginResponse>('/api/v1/auth/register-pharmacy', payload),
 
   me: () => apiClient.get<UserAccountDto>('/api/v1/auth/me'),
 
@@ -223,6 +240,7 @@ export const pharmaApi = {
   listUsers: () => apiClient.get<UserAccountDto[]>('/api/v1/users'),
   createUser: (payload: {
     username: string;
+    email?: string | null;
     fullName: string;
     password: string;
     pin: string | null;
@@ -244,4 +262,16 @@ export const pharmaApi = {
     apiClient.post<BackupHistoryDto>('/api/v1/backups/trigger', { notes: notes ?? '' }),
   downloadBackup: (id: number, filename: string) =>
     apiClient.downloadBlob(`/api/v1/backups/${id}/download`, filename),
+  downloadDecryptedBackup: (id: number, filename: string) =>
+    apiClient.downloadBlob(`/api/v1/backups/${id}/download-decrypted`, filename),
+  restoreBackup: (id: number) => apiClient.post<RestoreResultDto>(`/api/v1/backups/${id}/restore`),
+
+  // Platform Super Admin
+  listPlatformTenants: () => apiClient.get<PlatformTenantSummaryDto[]>('/api/v1/platform/tenants'),
+  updateTenantStatus: (id: string, status: string) =>
+    apiClient.patch<PlatformTenantSummaryDto>(`/api/v1/platform/tenants/${id}/status`, { status }),
+  updateTenantTier: (id: string, subscriptionTier: string) =>
+    apiClient.patch<PlatformTenantSummaryDto>(`/api/v1/platform/tenants/${id}/tier`, {
+      subscriptionTier,
+    }),
 };

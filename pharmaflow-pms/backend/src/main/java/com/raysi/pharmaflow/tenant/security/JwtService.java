@@ -16,6 +16,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 @Service
 public class JwtService {
@@ -45,6 +46,8 @@ public class JwtService {
 
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("uid", user.id());
+        claims.put("tid", user.tenantId().toString());
+        claims.put("tslug", user.tenantSlug());
         claims.put("sub", user.username());
         claims.put("name", user.fullName());
         claims.put("role", user.role());
@@ -83,6 +86,12 @@ public class JwtService {
             if (Instant.now().getEpochSecond() >= expNum.longValue()) {
                 return null;
             }
+            Object tidObj = claims.get("tid");
+            if (tidObj == null) {
+                return null;
+            }
+            UUID tenantId = UUID.fromString(String.valueOf(tidObj));
+            String tenantSlug = String.valueOf(claims.getOrDefault("tslug", ""));
             long uid = claims.get("uid") instanceof Number n ? n.longValue() : 0L;
             String username = String.valueOf(claims.getOrDefault("sub", ""));
             String fullName = String.valueOf(claims.getOrDefault("name", username));
@@ -90,10 +99,10 @@ public class JwtService {
             String terminal = overrideTerminalCode != null && !overrideTerminalCode.isBlank()
                     ? overrideTerminalCode.trim()
                     : String.valueOf(claims.getOrDefault("term", "Counter-1"));
-            if (username.isBlank()) {
+            if (username.isBlank() || tenantSlug.isBlank()) {
                 return null;
             }
-            return new AuthenticatedUser(uid, username, fullName, role, terminal);
+            return new AuthenticatedUser(uid, tenantId, tenantSlug, username, fullName, role, terminal);
         } catch (Exception ex) {
             return null;
         }

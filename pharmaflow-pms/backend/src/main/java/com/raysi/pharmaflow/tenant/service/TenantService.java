@@ -1,14 +1,20 @@
 package com.raysi.pharmaflow.tenant.service;
 
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.UUID;
 
 public interface TenantService {
 
-    TenantDtos.PublicStoreProfileDto getPublicStoreProfile();
+    TenantDtos.PublicStoreProfileDto getPublicStoreProfile(@Nullable String tenantSlug);
+
+    List<TenantDtos.TerminalDto> listPublicTerminals(@Nullable String tenantSlug);
 
     TenantDtos.StoreSettingsDto getStoreSettings();
+
+    TenantDtos.StoreSettingsDto getStoreSettingsForTenant(UUID tenantId, String tenantSlug);
 
     TenantDtos.StoreSettingsDto updateStoreSettings(TenantDtos.UpdateStoreSettingsRequest request);
 
@@ -25,4 +31,10 @@ public interface TenantService {
     TenantDtos.UserAccountDto createUser(TenantDtos.CreateUserRequest request);
 
     TenantDtos.UserAccountDto updateUser(Long id, TenantDtos.UpdateUserRequest request);
+
+    List<TenantDtos.PlatformTenantSummaryDto> listPlatformTenants();
+
+    TenantDtos.PlatformTenantSummaryDto updateTenantStatus(UUID tenantId, String status);
+
+    TenantDtos.PlatformTenantSummaryDto updateTenantTier(UUID tenantId, String tier);
 }

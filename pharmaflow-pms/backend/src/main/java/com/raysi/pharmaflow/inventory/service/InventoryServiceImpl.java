@@ -1,29 +1,27 @@
 package com.raysi.pharmaflow.inventory.service;
 
-import com.raysi.pharmaflow.inventory.model.ExpiryStatus;
-import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
-import com.raysi.pharmaflow.inventory.model.PurchaseInvoice;
-import com.raysi.pharmaflow.inventory.repository.PurchaseInvoiceRepository;
-import com.raysi.pharmaflow.inventory.model.PurchaseItem;
-import com.raysi.pharmaflow.inventory.model.SellUnitMode;
-import com.raysi.pharmaflow.inventory.model.StockAdjustment;
-import com.raysi.pharmaflow.inventory.repository.StockAdjustmentRepository;
-import com.raysi.pharmaflow.inventory.model.StockBatch;
-import com.raysi.pharmaflow.inventory.repository.StockBatchRepository;
-import com.raysi.pharmaflow.inventory.model.StockFilter;
-import com.raysi.pharmaflow.inventory.model.Supplier;
-import com.raysi.pharmaflow.inventory.repository.SupplierRepository;
-
 import com.raysi.pharmaflow.catalog.dto.CatalogDtos;
-import com.raysi.pharmaflow.catalog.service.CatalogService;
 import com.raysi.pharmaflow.catalog.model.DosageForm;
-import com.raysi.pharmaflow.catalog.model.UnitType;
+import com.raysi.pharmaflow.catalog.service.CatalogService;
 import com.raysi.pharmaflow.common.event.AuditLogEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.ConcurrencyConflictException;
 import com.raysi.pharmaflow.common.exception.InsufficientStockException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
+import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
+import com.raysi.pharmaflow.inventory.model.ExpiryStatus;
+import com.raysi.pharmaflow.inventory.model.PurchaseInvoice;
+import com.raysi.pharmaflow.inventory.model.PurchaseItem;
+import com.raysi.pharmaflow.inventory.model.SellUnitMode;
+import com.raysi.pharmaflow.inventory.model.StockAdjustment;
+import com.raysi.pharmaflow.inventory.model.StockBatch;
+import com.raysi.pharmaflow.inventory.model.StockFilter;
+import com.raysi.pharmaflow.inventory.model.Supplier;
+import com.raysi.pharmaflow.inventory.repository.PurchaseInvoiceRepository;
+import com.raysi.pharmaflow.inventory.repository.StockAdjustmentRepository;
+import com.raysi.pharmaflow.inventory.repository.StockBatchRepository;
+import com.raysi.pharmaflow.inventory.repository.SupplierRepository;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -43,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
@@ -80,12 +79,14 @@ public class InventoryServiceImpl implements InventoryService {
     @Override
     @Transactional(readOnly = true)
     public List<InventoryDtos.PosSearchItemDto> searchPosCatalog(@Nullable String q) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         List<CatalogDtos.MedicineItemDto> medicines = catalogService.searchMedicines(q, null, null, false);
         if (medicines.isEmpty()) {
             return List.of();
         }
         List<Long> itemIds = medicines.stream().map(CatalogDtos.MedicineItemDto::id).toList();
-        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository.findByItemIdInOrderByExpiryDateAscIdAsc(itemIds)
+        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository
+                .findByTenantIdAndItemIdInOrderByExpiryDateAscIdAsc(tenantId, itemIds)
                 .stream()
                 .collect(Collectors.groupingBy(StockBatch::getItemId));
 
@@ -116,12 +117,14 @@ public class InventoryServiceImpl implements InventoryService {
             @Nullable StockFilter filter,
             @Nullable DosageForm dosageForm
     ) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         List<CatalogDtos.MedicineItemDto> medicines = catalogService.searchMedicines(q, dosageForm, null, false);
         if (medicines.isEmpty()) {
             return List.of();
         }
         List<Long> itemIds = medicines.stream().map(CatalogDtos.MedicineItemDto::id).toList();
-        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository.findByItemIdInOrderByExpiryDateAscIdAsc(itemIds)
+        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository
+                .findByTenantIdAndItemIdInOrderByExpiryDateAscIdAsc(tenantId, itemIds)
                 .stream()
                 .collect(Collectors.groupingBy(StockBatch::getItemId));
 
@@ -185,7 +188,8 @@ public class InventoryServiceImpl implements InventoryService {
     @Override
     @Transactional(readOnly = true)
     public List<InventoryDtos.SupplierDto> listSuppliers() {
-        return supplierRepository.findAllByOrderByNameAsc().stream()
+        UUID tenantId = SecurityUtils.currentTenantId();
+        return supplierRepository.findByTenantIdOrderByNameAsc(tenantId).stream()
                 .map(this::toSupplierDto)
                 .toList();
     }
@@ -193,11 +197,13 @@ public class InventoryServiceImpl implements InventoryService {
     @Override
     @Transactional
     public InventoryDtos.SupplierDto createSupplier(InventoryDtos.CreateSupplierRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         String name = request.name().trim();
-        if (supplierRepository.existsByNameIgnoreCase(name)) {
+        if (supplierRepository.existsByTenantIdAndNameIgnoreCase(tenantId, name)) {
             throw new BusinessRuleException("DUPLICATE_SUPPLIER", "Supplier already exists: " + name);
         }
         Supplier supplier = new Supplier();
+        supplier.setTenantId(tenantId);
         supplier.setName(name);
         supplier.setContactPerson(request.contactPerson() != null ? request.contactPerson().trim() : "");
         supplier.setPhone(request.phone() != null ? request.phone().trim() : "");
@@ -211,11 +217,12 @@ public class InventoryServiceImpl implements InventoryService {
     @Override
     @Transactional(readOnly = true)
     public List<InventoryDtos.PurchaseInvoiceDto> listPurchaseInvoices() {
-        List<PurchaseInvoice> invoices = purchaseInvoiceRepository.findTop50ByOrderByCreatedAtDesc();
+        UUID tenantId = SecurityUtils.currentTenantId();
+        List<PurchaseInvoice> invoices = purchaseInvoiceRepository.findTop50ByTenantIdOrderByCreatedAtDesc(tenantId);
         if (invoices.isEmpty()) {
             return List.of();
         }
-        Map<Long, String> supplierNames = supplierRepository.findAll().stream()
+        Map<Long, String> supplierNames = supplierRepository.findByTenantIdOrderByNameAsc(tenantId).stream()
                 .filter(s -> s.getId() != null)
                 .collect(Collectors.toMap(s -> Objects.requireNonNull(s.getId()), Supplier::getName));
         Set<Long> itemIds = invoices.stream()
@@ -231,9 +238,10 @@ public class InventoryServiceImpl implements InventoryService {
 
     @Override
     public InventoryDtos.PurchaseInvoiceDto recordPurchase(InventoryDtos.CreatePurchaseInvoiceRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         for (int attempt = 1; attempt <= MAX_PURCHASE_OPTIMISTIC_RETRIES; attempt++) {
             try {
-                InventoryDtos.PurchaseInvoiceDto result = transactionTemplate.execute(status -> executeRecordPurchase(request));
+                InventoryDtos.PurchaseInvoiceDto result = transactionTemplate.execute(status -> executeRecordPurchase(tenantId, request));
                 if (result != null) {
                     return result;
                 }
@@ -246,14 +254,17 @@ public class InventoryServiceImpl implements InventoryService {
         throw new ConcurrencyConflictException("Unable to record purchase due to concurrent stock updates.");
     }
 
-    private InventoryDtos.PurchaseInvoiceDto executeRecordPurchase(InventoryDtos.CreatePurchaseInvoiceRequest request) {
-        Supplier supplier = supplierRepository.findById(request.supplierId())
+    private InventoryDtos.PurchaseInvoiceDto executeRecordPurchase(
+            UUID tenantId,
+            InventoryDtos.CreatePurchaseInvoiceRequest request
+    ) {
+        Supplier supplier = supplierRepository.findByIdAndTenantId(request.supplierId(), tenantId)
                 .orElseThrow(() -> new NotFoundException("Supplier not found: " + request.supplierId()));
         if (!supplier.isActive()) {
             throw new BusinessRuleException("SUPPLIER_INACTIVE", "Supplier is inactive: " + supplier.getName());
         }
         String invoiceNo = request.invoiceNumber().trim();
-        if (purchaseInvoiceRepository.existsBySupplierIdAndInvoiceNumberIgnoreCase(request.supplierId(), invoiceNo)) {
+        if (purchaseInvoiceRepository.existsByTenantIdAndSupplierIdAndInvoiceNumberIgnoreCase(tenantId, request.supplierId(), invoiceNo)) {
             throw new BusinessRuleException("DUPLICATE_PURCHASE_INVOICE",
                     "Invoice " + invoiceNo + " already recorded for supplier " + supplier.getName());
         }
@@ -263,6 +274,7 @@ public class InventoryServiceImpl implements InventoryService {
 
         LocalDate today = LocalDate.now();
         PurchaseInvoice invoice = new PurchaseInvoice();
+        invoice.setTenantId(tenantId);
         invoice.setSupplierId(request.supplierId());
         invoice.setInvoiceNumber(invoiceNo);
         invoice.setInvoiceDate(request.invoiceDate());
@@ -291,10 +303,12 @@ public class InventoryServiceImpl implements InventoryService {
             long baseUnitsAdded = totalPacks * item.unitsPerPack();
             String normalizedBatchNo = line.batchNumber().trim().toUpperCase();
 
-            StockBatch batch = stockBatchRepository.findByItemIdAndBatchNumberIgnoreCase(item.id(), normalizedBatchNo)
+            StockBatch batch = stockBatchRepository
+                    .findByTenantIdAndItemIdAndBatchNumberIgnoreCase(tenantId, item.id(), normalizedBatchNo)
                     .orElseGet(StockBatch::new);
             boolean isNewBatch = batch.getId() == null;
             if (isNewBatch) {
+                batch.setTenantId(tenantId);
                 batch.setItemId(item.id());
                 batch.setBatchNumber(normalizedBatchNo);
                 batch.setCreatedAt(Instant.now());
@@ -320,6 +334,7 @@ public class InventoryServiceImpl implements InventoryService {
             totalTax = totalTax.add(lineTax);
 
             PurchaseItem pItem = new PurchaseItem();
+            pItem.setTenantId(tenantId);
             pItem.setItemId(item.id());
             pItem.setBatchId(Objects.requireNonNull(savedBatch.getId()));
             pItem.setBatchNumber(normalizedBatchNo);
@@ -343,6 +358,7 @@ public class InventoryServiceImpl implements InventoryService {
         InventoryDtos.PurchaseInvoiceDto dto = toPurchaseInvoiceDto(savedInvoice, supplier.getName(), catalogMap);
 
         eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
                 AuditLogEvent.AuditActionType.PURCHASE_ADDED,
                 "PurchaseInvoice",
                 String.valueOf(savedInvoice.getId()),
@@ -360,10 +376,11 @@ public class InventoryServiceImpl implements InventoryService {
     @Override
     @Transactional
     public InventoryDtos.StockAdjustmentDto adjustStock(InventoryDtos.StockAdjustmentRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         if (request.deltaBaseUnits() == 0) {
             throw new BusinessRuleException("ZERO_ADJUSTMENT", "Adjustment quantity cannot be zero");
         }
-        StockBatch batch = stockBatchRepository.findById(request.batchId())
+        StockBatch batch = stockBatchRepository.findByIdAndTenantId(request.batchId(), tenantId)
                 .orElseThrow(() -> new NotFoundException("Stock batch not found: " + request.batchId()));
         CatalogDtos.MedicineItemDto item = catalogService.getMedicine(batch.getItemId());
 
@@ -385,6 +402,7 @@ public class InventoryServiceImpl implements InventoryService {
         stockBatchRepository.saveAndFlush(batch);
 
         StockAdjustment adj = new StockAdjustment();
+        adj.setTenantId(tenantId);
         adj.setBatchId(Objects.requireNonNull(batch.getId()));
         adj.setItemId(batch.getItemId());
         adj.setDeltaBaseUnits(request.deltaBaseUnits());
@@ -407,6 +425,7 @@ public class InventoryServiceImpl implements InventoryService {
         );
 
         eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
                 AuditLogEvent.AuditActionType.STOCK_ADJUSTED,
                 "StockBatch",
                 String.valueOf(batch.getId()),
@@ -424,14 +443,15 @@ public class InventoryServiceImpl implements InventoryService {
     @Override
     @Transactional(readOnly = true)
     public List<InventoryDtos.StockAdjustmentDto> listAdjustments() {
-        List<StockAdjustment> adjustments = stockAdjustmentRepository.findTop100ByOrderByCreatedAtDesc();
+        UUID tenantId = SecurityUtils.currentTenantId();
+        List<StockAdjustment> adjustments = stockAdjustmentRepository.findTop100ByTenantIdOrderByCreatedAtDesc(tenantId);
         if (adjustments.isEmpty()) {
             return List.of();
         }
         Set<Long> itemIds = adjustments.stream().map(StockAdjustment::getItemId).collect(Collectors.toSet());
         Set<Long> batchIds = adjustments.stream().map(StockAdjustment::getBatchId).collect(Collectors.toSet());
         Map<Long, CatalogDtos.MedicineItemDto> items = catalogService.getMedicinesByIds(itemIds);
-        Map<Long, String> batchNumbers = stockBatchRepository.findAllById(batchIds).stream()
+        Map<Long, String> batchNumbers = stockBatchRepository.findByTenantIdAndIdIn(tenantId, batchIds).stream()
                 .filter(b -> b.getId() != null)
                 .collect(Collectors.toMap(b -> Objects.requireNonNull(b.getId()), StockBatch::getBatchNumber));
 
@@ -450,9 +470,11 @@ public class InventoryServiceImpl implements InventoryService {
         if (requests.isEmpty()) {
             throw new BusinessRuleException("EMPTY_ALLOCATION", "At least one line item is required");
         }
+        UUID tenantId = SecurityUtils.currentTenantId();
         Set<Long> itemIds = requests.stream().map(InventoryDtos.BatchAllocationRequest::itemId).collect(Collectors.toSet());
         Map<Long, CatalogDtos.MedicineItemDto> items = catalogService.getMedicinesByIds(itemIds);
-        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository.findByItemIdInOrderByExpiryDateAscIdAsc(itemIds)
+        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository
+                .findByTenantIdAndItemIdInOrderByExpiryDateAscIdAsc(tenantId, itemIds)
                 .stream()
                 .collect(Collectors.groupingBy(
                         StockBatch::getItemId,
@@ -580,11 +602,12 @@ public class InventoryServiceImpl implements InventoryService {
         if (restores.isEmpty()) {
             return;
         }
+        UUID tenantId = SecurityUtils.currentTenantId();
         Map<Long, Long> restoreTotals = new LinkedHashMap<>();
         for (InventoryDtos.BatchRestoreRequest r : restores) {
             restoreTotals.merge(r.batchId(), r.baseUnitsToRestore(), Long::sum);
         }
-        List<StockBatch> batches = stockBatchRepository.findAllById(restoreTotals.keySet());
+        List<StockBatch> batches = stockBatchRepository.findByTenantIdAndIdIn(tenantId, restoreTotals.keySet());
         Map<Long, StockBatch> batchMap = batches.stream()
                 .filter(b -> b.getId() != null)
                 .collect(Collectors.toMap(b -> Objects.requireNonNull(b.getId()), b -> b));

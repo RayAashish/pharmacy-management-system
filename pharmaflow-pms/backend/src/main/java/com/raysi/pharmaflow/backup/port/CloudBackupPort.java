@@ -2,16 +2,17 @@ package com.raysi.pharmaflow.backup.port;
 
 public interface CloudBackupPort {
 
-    String adapterType();
+    enum CloudProvider {
+        CLOUDFLARE_R2,
+        BACKBLAZE_B2,
+        AWS_S3
+    }
 
-    BackupSnapshotResult createSnapshot(String triggeredBy, String notes);
+    boolean isProviderConfigured(CloudProvider provider);
 
-    record BackupSnapshotResult(
-            String filename,
-            String storagePath,
-            String adapterType,
-            long fileSizeBytes,
-            String sha256Checksum,
-            String notes
-    ) {}
+    String getConfiguredBucket(CloudProvider provider);
+
+    String uploadEncryptedSnapshot(CloudProvider provider, String objectKey, byte[] encryptedBytes);
+
+    byte[] downloadEncryptedSnapshot(CloudProvider provider, String objectKey);
 }

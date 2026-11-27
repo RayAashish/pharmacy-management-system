@@ -4,13 +4,14 @@ import com.raysi.pharmaflow.tenant.model.CalendarMode;
 import com.raysi.pharmaflow.tenant.model.PaperSize;
 import com.raysi.pharmaflow.tenant.model.TerminalType;
 import com.raysi.pharmaflow.tenant.model.UserRole;
-
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
+import java.util.UUID;
 
 public final class TenantDtos {
 
@@ -20,12 +21,32 @@ public final class TenantDtos {
             @NotBlank String username,
             @Nullable String password,
             @Nullable String pin,
-            @Nullable String terminalCode
+            @Nullable String terminalCode,
+            @Nullable String tenantSlug
+    ) {}
+
+    public record RegisterPharmacyRequest(
+            @NotBlank @Size(max = 160) String pharmacyName,
+            @NotBlank @Size(max = 120) String ownerName,
+            @NotBlank @Size(min = 3, max = 64) String username,
+            @NotBlank @Email @Size(max = 160) String email,
+            @NotBlank @Size(min = 4, max = 100) String password,
+            @Nullable @Size(min = 4, max = 10) String quickPin,
+            @NotBlank @Size(max = 100) String drugLicenseNo,
+            @NotBlank @Size(max = 100) String taxId,
+            @NotBlank @Size(max = 300) String address,
+            @NotBlank @Size(max = 40) String phone,
+            @NotBlank @Size(max = 12) String currencySymbol,
+            @NotNull CalendarMode calendarMode,
+            @NotNull PaperSize receiptPaperSize
     ) {}
 
     public record UserAccountDto(
             Long id,
+            UUID tenantId,
+            String tenantSlug,
             String username,
+            @Nullable String email,
             String fullName,
             UserRole role,
             boolean active,
@@ -42,6 +63,8 @@ public final class TenantDtos {
     ) {}
 
     public record PublicStoreProfileDto(
+            UUID tenantId,
+            String tenantSlug,
             String storeName,
             String tagline,
             String logoUrl,
@@ -50,7 +73,8 @@ public final class TenantDtos {
     ) {}
 
     public record StoreSettingsDto(
-            Long id,
+            UUID tenantId,
+            String tenantSlug,
             String storeName,
             String legalName,
             String tagline,
@@ -87,6 +111,7 @@ public final class TenantDtos {
 
     public record CreateUserRequest(
             @NotBlank @Size(min = 3, max = 64) String username,
+            @Nullable @Email @Size(max = 160) String email,
             @NotBlank @Size(max = 120) String fullName,
             @NotBlank @Size(min = 4, max = 100) String password,
             @Nullable @Size(min = 4, max = 10) String pin,
@@ -114,5 +139,30 @@ public final class TenantDtos {
             @NotBlank @Size(max = 40) String code,
             @NotBlank @Size(max = 100) String name,
             @NotNull TerminalType terminalType
+    ) {}
+
+    public record PlatformTenantSummaryDto(
+            UUID id,
+            String tenantSlug,
+            String pharmacyName,
+            String legalEntityName,
+            String email,
+            String phone,
+            String subscriptionTier,
+            String status,
+            long terminalCount,
+            long userCount,
+            long invoiceCount,
+            @Nullable Instant lastBackupAt,
+            @Nullable String lastBackupStatus,
+            Instant createdAt
+    ) {}
+
+    public record UpdateTenantStatusRequest(
+            @NotBlank String status
+    ) {}
+
+    public record UpdateTenantTierRequest(
+            @NotBlank String subscriptionTier
     ) {}
 }

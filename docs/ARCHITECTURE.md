@@ -17,9 +17,20 @@ Every business module is isolated into clean behavioral subpackages:
 
 Additional module-specific packages:
 - `tenant.security`: `SecurityConfig`, `JwtAuthenticationFilter`, `JwtService`
+- `backup.config`: `BackupCloudProperties`
+- `backup.crypto`: `SnapshotCryptoService`
 - `backup.port`: `CloudBackupPort`
-- `backup.adapter`: `LocalSnapshotBackupAdapter`, `S3BackupAdapter`
-- `common`: `event` (`AuditLogEvent`), `exception` (`GlobalExceptionHandler`), `security` (`AuthenticatedUser`, `SecurityUtils`), `web` (`HealthController`)
+- `backup.adapter`: `LocalSnapshotBackupAdapter`, `S3CompatibleCloudSyncAdapter`
+- `common.security`: `AuthenticatedUser`, `SecurityUtils`, `TenantContext`, `HibernateTenantIdentifierResolver`
+- `common.event`: `AuditLogEvent`
+- `common.exception`: `GlobalExceptionHandler`
+- `common.web`: `HealthController`
+
+### Multi-Tenant SaaS Isolation (`V3`)
+- All pharmacy domain tables (`users`, `terminals`, `catalog_items`, `suppliers`, `stock_batches`, `purchase_invoices`, `purchase_items`, `stock_adjustments`, `sales_bills`, `sales_bill_items`, `bill_payments`, `controlled_drug_entries`, `audit_logs`, `backup_history`) carry a non-null `tenant_id` foreign key referencing `tenants(id)`, with composite indexes and tenant-scoped unique constraints.
+- Authenticated JWTs embed `tid` (tenant UUID), `tslug`, `uid`, and `role`. `JwtAuthenticationFilter` populates `TenantContext` on the request thread and clears it in a `finally` block.
+- Hibernate `@TenantId` + `HibernateTenantIdentifierResolver` combine with explicit `tenantId` query scoping across services and repositories so cross-tenant reads, modifications, or restores are prevented at both service and ORM layers.
+- `SUPER_ADMIN` accounts authenticate on the `platform` system tenant and only access aggregate metrics on `/api/v1/platform/**` without viewing patient or prescription logs.
 
 ### Cross-Module Boundary Rules
 - **No cross-module repository injection**: For example, `billing.service.BillingServiceImpl` interacts strictly with `CatalogService`, `InventoryService`, `ComplianceService`, and `TenantService` interfaces—never `StockBatchRepository` or `MedicineItemRepository`.
@@ -52,8 +63,10 @@ Additional module-specific packages:
 
 ---
 
-## 3. Backup Architecture
+## 3. Multi-Cloud Encrypted Backup & Restore Architecture
 
-`CloudBackupPort` decouples snapshot persistence from storage transport:
-- `LocalSnapshotBackupAdapter` (default when `pharmaflow.backup.provider=local`): runs `pg_dump --format=plain --no-owner --no-acl` against the active PostgreSQL database into `./backups/` (with automatic JDBC logical JSON fallback if `pg_dump` is absent), computes a 64-character SHA-256 digest, and persists metadata in `backup_history`.
-- `S3BackupAdapter` (`pharmaflow.backup.provider=s3`): ready for Phase 2 AWS S3 bucket credentials (`PHARMAFLOW_S3_BUCKET`, `PHARMAFLOW_S3_REGION`, `PHARMAFLOW_S3_PREFIX`).
+`CloudBackupPort` and `SnapshotCryptoService` decouple tenant snapshot generation, encryption, local archival, and S3-compatible replication:
+- **Export & Encryption Pipeline**: Exports a strict tenant-scoped JSON dataset across tenant tables, compresses with GZIP, and encrypts using `AES-256-GCM` with a random 12-byte IV prepended (configured via `BACKUP_ENCRYPTION_MASTER_KEY`, with automatic local dev fallback if unset).
+- `LocalSnapshotBackupAdapter`: Always writes `<tenant-slug>_<timestamp>.pfbackup.enc` locally to `./backups/<tenant-slug>/`, computes a 64-character SHA-256 checksum, and persists per-provider replication tracking in `backup_history`.
+- `S3CompatibleCloudSyncAdapter`: Uses AWS SDK v2 `S3Client` (`pathStyleAccessEnabled(true)`) via Java 25 Virtual Threads to asynchronously upload encrypted snapshots to every enabled S3-compatible provider (`CLOUDFLARE_R2`, `BACKBLAZE_B2`, `AWS_S3`) at `tenants/<tenant-slug>/YYYY/MM/DD/<filename>`.
+- **Decryption & Restore**: Authorized tenant admins can download either raw encrypted `.pfbackup.enc` artifacts or decrypted JSON archives, and execute transactional tenant-isolated restores (`POST /api/v1/backups/{id}/restore`). See [MULTI_CLOUD_BACKUP.md](MULTI_CLOUD_BACKUP.md) for provider setup.

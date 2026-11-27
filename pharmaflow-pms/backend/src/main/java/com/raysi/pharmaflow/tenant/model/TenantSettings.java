@@ -8,13 +8,15 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
-@Table(name = "store_settings")
-public class StoreSettings {
+@Table(name = "tenant_settings")
+public class TenantSettings {
 
     @Id
-    private Long id = 1L;
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId = UUID.randomUUID();
 
     @Column(name = "store_name", nullable = false, length = 160)
     private String storeName = "";
@@ -62,9 +64,10 @@ public class StoreSettings {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
 
-    public StoreSettings() {}
+    public TenantSettings() {}
 
-    public Long getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
+    public void setTenantId(UUID tenantId) { this.tenantId = tenantId; }
     public String getStoreName() { return storeName; }
     public void setStoreName(String storeName) { this.storeName = storeName; }
     public String getLegalName() { return legalName; }

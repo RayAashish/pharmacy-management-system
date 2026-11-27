@@ -2,8 +2,8 @@ package com.raysi.pharmaflow.tenant.controller;
 
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import com.raysi.pharmaflow.tenant.service.TenantService;
-
 import jakarta.validation.Valid;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -28,8 +29,10 @@ public class TerminalController {
     }
 
     @GetMapping("/public")
-    public List<TenantDtos.TerminalDto> publicTerminals() {
-        return tenantService.listTerminals(true);
+    public List<TenantDtos.TerminalDto> publicTerminals(
+            @RequestParam(required = false) @Nullable String tenantSlug
+    ) {
+        return tenantService.listPublicTerminals(tenantSlug);
     }
 
     @GetMapping

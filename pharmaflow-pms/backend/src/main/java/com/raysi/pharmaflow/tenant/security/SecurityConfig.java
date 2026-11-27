@@ -45,12 +45,22 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/settings/public").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/terminals/public").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/register-pharmacy").permitAll()
                         .requestMatchers("/actuator/health").permitAll()
+                        .requestMatchers("/api/v1/platform/**").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/v1/settings").hasRole("ADMIN")
                         .requestMatchers("/api/v1/users/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/backups/trigger").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.GET, "/api/v1/backups/*/download").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/backups/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/backups/*/download*").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/bills/*/void").hasAnyRole("ADMIN", "PHARMACIST")
+                        .requestMatchers(
+                                "/api/v1/catalog/**",
+                                "/api/v1/inventory/**",
+                                "/api/v1/suppliers/**",
+                                "/api/v1/purchases/**",
+                                "/api/v1/bills/**",
+                                "/api/v1/compliance/**"
+                        ).hasAnyRole("ADMIN", "PHARMACIST", "CASHIER")
                         .anyRequest().authenticated()
                 )
                 .exceptionHandling(ex -> ex

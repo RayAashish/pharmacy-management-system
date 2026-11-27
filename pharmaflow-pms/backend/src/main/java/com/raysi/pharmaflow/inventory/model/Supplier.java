@@ -6,9 +6,11 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
 @Table(name = "suppliers")
@@ -17,6 +19,10 @@ public class Supplier {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
+
+    @TenantId
+    @Column(name = "tenant_id", nullable = false)
+    private @Nullable UUID tenantId;
 
     @Column(name = "name", nullable = false, unique = true, length = 160)
     private String name = "";
@@ -42,6 +48,8 @@ public class Supplier {
     public Supplier() {}
 
     public @Nullable Long getId() { return id; }
+    public @Nullable UUID getTenantId() { return tenantId; }
+    public void setTenantId(@Nullable UUID tenantId) { this.tenantId = tenantId; }
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
     public String getContactPerson() { return contactPerson; }

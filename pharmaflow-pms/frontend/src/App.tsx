@@ -6,6 +6,7 @@ import { PurchaseEntryView } from './components/PurchaseEntryView';
 import { InventoryView } from './components/InventoryView';
 import { SalesComplianceView } from './components/SalesComplianceView';
 import { AdminSettingsView } from './components/AdminSettingsView';
+import { PlatformAdminView } from './components/PlatformAdminView';
 import { STORAGE_KEYS, storageAdapter } from './platform/storage';
 import { pharmaApi } from './services/pharmaApi';
 import {
@@ -31,7 +32,10 @@ export const App: React.FC = () => {
     storageAdapter.getJson<StoreSettingsDto>(STORAGE_KEYS.STORE_SETTINGS)
   );
 
-  const [activeView, setActiveView] = useState<AppView>('pos');
+  const [activeView, setActiveView] = useState<AppView>(() => {
+    const savedUser = storageAdapter.getJson<UserAccountDto>(STORAGE_KEYS.AUTH_USER);
+    return savedUser?.role === 'SUPER_ADMIN' ? 'platform' : 'pos';
+  });
   const [terminals, setTerminals] = useState<TerminalDto[]>([]);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [backupOverview, setBackupOverview] = useState<BackupOverviewDto | null>(null);
@@ -49,6 +53,17 @@ export const App: React.FC = () => {
   const refreshSystemContext = useCallback(async () => {
     if (!token) return;
     try {
+      const currentUser = await pharmaApi.me();
+      setUser(currentUser);
+      storageAdapter.setJson(STORAGE_KEYS.AUTH_USER, currentUser);
+
+      if (currentUser.role === 'SUPER_ADMIN') {
+        const hlth = await pharmaApi.health().catch(() => null);
+        if (hlth) setHealth(hlth);
+        setActiveView('platform');
+        return;
+      }
+
       const [settings, terms, hlth, bks] = await Promise.all([
         pharmaApi.getSettings(),
         pharmaApi.listTerminals(),
@@ -74,10 +89,12 @@ export const App: React.FC = () => {
     if (!token) return;
     const timer = window.setInterval(() => {
       void pharmaApi.health().then(setHealth).catch(() => null);
-      void pharmaApi.heartbeat(terminalCode).catch(() => null);
+      if (user?.role !== 'SUPER_ADMIN') {
+        void pharmaApi.heartbeat(terminalCode).catch(() => null);
+      }
     }, 25000);
     return () => window.clearInterval(timer);
-  }, [token, terminalCode]);
+  }, [token, terminalCode, user?.role]);
 
   const handleLoggedIn = (res: LoginResponse) => {
     storageAdapter.setItem(STORAGE_KEYS.AUTH_TOKEN, res.token);
@@ -89,7 +106,7 @@ export const App: React.FC = () => {
     setUser(res.user);
     setTerminalCode(res.terminalCode);
     setStoreSettings(res.storeSettings);
-    setActiveView('pos');
+    setActiveView(res.user.role === 'SUPER_ADMIN' ? 'platform' : 'pos');
   };
 
   const handleSwitchTerminal = (code: string) => {
@@ -123,14 +140,17 @@ export const App: React.FC = () => {
       />
 
       <main className="flex-1">
-        {activeView === 'pos' && <PosBillingView storeSettings={storeSettings} />}
-        {activeView === 'purchases' && (
+        {activeView === 'platform' && user.role === 'SUPER_ADMIN' && <PlatformAdminView />}
+        {user.role !== 'SUPER_ADMIN' && activeView === 'pos' && (
+          <PosBillingView storeSettings={storeSettings} />
+        )}
+        {user.role !== 'SUPER_ADMIN' && activeView === 'purchases' && (
           <PurchaseEntryView storeSettings={storeSettings} userRole={user.role} />
         )}
-        {activeView === 'inventory' && (
+        {user.role !== 'SUPER_ADMIN' && activeView === 'inventory' && (
           <InventoryView storeSettings={storeSettings} userRole={user.role} />
         )}
-        {activeView === 'sales' && (
+        {user.role !== 'SUPER_ADMIN' && activeView === 'sales' && (
           <SalesComplianceView storeSettings={storeSettings} userRole={user.role} />
         )}
         {activeView === 'settings' && user.role === 'ADMIN' && (

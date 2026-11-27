@@ -1,12 +1,11 @@
 package com.raysi.pharmaflow.billing.service;
 
+import com.raysi.pharmaflow.billing.dto.BillingDtos;
 import com.raysi.pharmaflow.billing.model.BillPayment;
 import com.raysi.pharmaflow.billing.model.BillStatus;
-import com.raysi.pharmaflow.billing.dto.BillingDtos;
 import com.raysi.pharmaflow.billing.model.SalesBill;
 import com.raysi.pharmaflow.billing.model.SalesBillItem;
 import com.raysi.pharmaflow.billing.repository.SalesBillRepository;
-
 import com.raysi.pharmaflow.catalog.dto.CatalogDtos;
 import com.raysi.pharmaflow.catalog.service.CatalogService;
 import com.raysi.pharmaflow.common.event.AuditLogEvent;
@@ -17,8 +16,8 @@ import com.raysi.pharmaflow.common.security.SecurityUtils;
 import com.raysi.pharmaflow.compliance.dto.ComplianceDtos;
 import com.raysi.pharmaflow.compliance.service.ComplianceService;
 import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
-import com.raysi.pharmaflow.inventory.service.InventoryService;
 import com.raysi.pharmaflow.inventory.model.SellUnitMode;
+import com.raysi.pharmaflow.inventory.service.InventoryService;
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import com.raysi.pharmaflow.tenant.service.TenantService;
 import org.jspecify.annotations.Nullable;
@@ -38,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
@@ -77,9 +77,10 @@ public class BillingServiceImpl implements BillingService {
 
     @Override
     public BillingDtos.SalesBillDto finalizeBill(BillingDtos.FinalizeBillRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         for (int attempt = 1; attempt <= MAX_OPTIMISTIC_RETRIES; attempt++) {
             try {
-                BillingDtos.SalesBillDto result = transactionTemplate.execute(status -> executeFinalizeBill(request));
+                BillingDtos.SalesBillDto result = transactionTemplate.execute(status -> executeFinalizeBill(tenantId, request));
                 if (result != null) {
                     return result;
                 }
@@ -98,7 +99,7 @@ public class BillingServiceImpl implements BillingService {
         throw new ConcurrencyConflictException("Unable to finalize bill due to concurrent stock contention.");
     }
 
-    private BillingDtos.SalesBillDto executeFinalizeBill(BillingDtos.FinalizeBillRequest request) {
+    private BillingDtos.SalesBillDto executeFinalizeBill(UUID tenantId, BillingDtos.FinalizeBillRequest request) {
         Set<Long> itemIds = request.items().stream().map(BillingDtos.BillLineRequest::itemId).collect(Collectors.toSet());
         Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
         for (Long itemId : itemIds) {
@@ -127,12 +128,12 @@ public class BillingServiceImpl implements BillingService {
         List<InventoryDtos.AllocatedBatchSlice> allocatedSlices = inventoryService.allocateForSale(allocationRequests);
 
         TenantDtos.StoreSettingsDto storeSettings = tenantService.getStoreSettings();
-        Long seq = salesBillRepository.nextInvoiceSequence();
+        Long seq = salesBillRepository.nextInvoiceSequenceForTenant(tenantId);
         String invoiceNumber = "INV-" + storeSettings.fiscalYearCode() + "-" + String.format("%06d", seq);
 
         SalesBill bill;
         if (request.heldBillId() != null) {
-            bill = salesBillRepository.findById(request.heldBillId())
+            bill = salesBillRepository.findByIdAndTenantId(request.heldBillId(), tenantId)
                     .orElseThrow(() -> new NotFoundException("Held bill not found: " + request.heldBillId()));
             if (bill.getStatus() != BillStatus.HELD) {
                 throw new BusinessRuleException("INVALID_HELD_BILL", "Bill #" + request.heldBillId() + " is not in HELD status.");
@@ -142,6 +143,7 @@ public class BillingServiceImpl implements BillingService {
             salesBillRepository.flush();
         } else {
             bill = new SalesBill();
+            bill.setTenantId(tenantId);
             bill.setCreatedAt(Instant.now());
         }
 
@@ -166,7 +168,6 @@ public class BillingServiceImpl implements BillingService {
                 : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         bill.setBillDiscountPercent(billDiscountPercent);
 
-        // First pass: calculate line gross and line discount for each allocated slice.
         record SliceDraft(
                 InventoryDtos.AllocatedBatchSlice slice,
                 CatalogDtos.MedicineItemDto med,
@@ -205,7 +206,6 @@ public class BillingServiceImpl implements BillingService {
         BigDecimal billDiscountAmount = netAfterLineDiscountsTotal.multiply(billDiscountPercent)
                 .divide(HUNDRED, 2, RoundingMode.HALF_UP);
 
-        // Second pass: allocate bill-level discount pro-rata across lines so taxable + tax reconcile to the exact cent.
         BigDecimal allocatedBillDisc = BigDecimal.ZERO;
         BigDecimal taxableTotal = BigDecimal.ZERO;
         BigDecimal taxTotal = BigDecimal.ZERO;
@@ -232,6 +232,7 @@ public class BillingServiceImpl implements BillingService {
             taxTotal = taxTotal.add(taxAmt);
 
             SalesBillItem itemEntity = new SalesBillItem();
+            itemEntity.setTenantId(tenantId);
             itemEntity.setItemId(d.med().id());
             itemEntity.setBatchId(d.slice().batchId());
             itemEntity.setRequestedBatchId(d.slice().requestedBatchId());
@@ -267,6 +268,7 @@ public class BillingServiceImpl implements BillingService {
             }
             paidAmount = paidAmount.add(amt);
             BillPayment payment = new BillPayment();
+            payment.setTenantId(tenantId);
             payment.setPaymentMode(payReq.paymentMode());
             payment.setAmount(amt);
             payment.setReferenceNo(payReq.referenceNo() != null ? payReq.referenceNo().trim() : "");
@@ -326,6 +328,7 @@ public class BillingServiceImpl implements BillingService {
         BillingDtos.SalesBillDto billDto = toDto(savedBill, storeSettings);
 
         eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
                 AuditLogEvent.AuditActionType.BILL_FINALIZED,
                 "SalesBill",
                 String.valueOf(savedBillId),
@@ -343,6 +346,7 @@ public class BillingServiceImpl implements BillingService {
     @Override
     @Transactional
     public BillingDtos.SalesBillDto holdBill(BillingDtos.HoldBillRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         Set<Long> itemIds = request.items().stream().map(BillingDtos.BillLineRequest::itemId).collect(Collectors.toSet());
         Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
         for (Long itemId : itemIds) {
@@ -351,7 +355,6 @@ public class BillingServiceImpl implements BillingService {
             }
         }
 
-        // Load POS inventory prices cleanly to compute a live estimate on the parked bill without reserving/deducting stock.
         Map<Long, InventoryDtos.PosSearchItemDto> posStockMap = new LinkedHashMap<>();
         for (InventoryDtos.PosSearchItemDto posItem : inventoryService.searchPosCatalog(null)) {
             posStockMap.put(posItem.item().id(), posItem);
@@ -359,7 +362,7 @@ public class BillingServiceImpl implements BillingService {
 
         SalesBill bill;
         if (request.heldBillId() != null) {
-            bill = salesBillRepository.findById(request.heldBillId())
+            bill = salesBillRepository.findByIdAndTenantId(request.heldBillId(), tenantId)
                     .orElseThrow(() -> new NotFoundException("Held bill not found: " + request.heldBillId()));
             if (bill.getStatus() != BillStatus.HELD) {
                 throw new BusinessRuleException("INVALID_HELD_BILL", "Only HELD bills can be updated in the hold queue.");
@@ -369,6 +372,7 @@ public class BillingServiceImpl implements BillingService {
             salesBillRepository.flush();
         } else {
             bill = new SalesBill();
+            bill.setTenantId(tenantId);
             bill.setCreatedAt(Instant.now());
         }
 
@@ -428,6 +432,7 @@ public class BillingServiceImpl implements BillingService {
             taxTotal = taxTotal.add(taxAmt);
 
             SalesBillItem itemEntity = new SalesBillItem();
+            itemEntity.setTenantId(tenantId);
             itemEntity.setItemId(med.id());
             itemEntity.setBatchId(chosenBatch != null ? chosenBatch.id() : null);
             itemEntity.setRequestedBatchId(lineReq.requestedBatchId());
@@ -473,7 +478,8 @@ public class BillingServiceImpl implements BillingService {
     @Override
     @Transactional(readOnly = true)
     public List<BillingDtos.HeldBillSummaryDto> listHeldBills() {
-        return salesBillRepository.findByStatusOrderByCreatedAtDesc(BillStatus.HELD)
+        UUID tenantId = SecurityUtils.currentTenantId();
+        return salesBillRepository.findByTenantIdAndStatusOrderByCreatedAtDesc(tenantId, BillStatus.HELD)
                 .stream()
                 .map(b -> new BillingDtos.HeldBillSummaryDto(
                         Objects.requireNonNull(b.getId()),
@@ -492,7 +498,8 @@ public class BillingServiceImpl implements BillingService {
     @Override
     @Transactional
     public void discardHeldBill(Long id) {
-        SalesBill bill = salesBillRepository.findById(id)
+        UUID tenantId = SecurityUtils.currentTenantId();
+        SalesBill bill = salesBillRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> new NotFoundException("Held bill not found: " + id));
         if (bill.getStatus() != BillStatus.HELD) {
             throw new BusinessRuleException("CANNOT_DELETE_INVOICE", "Finalized or voided invoices are immutable and cannot be deleted.");
@@ -503,7 +510,8 @@ public class BillingServiceImpl implements BillingService {
     @Override
     @Transactional(readOnly = true)
     public BillingDtos.SalesBillDto getBill(Long id) {
-        SalesBill bill = salesBillRepository.findById(id)
+        UUID tenantId = SecurityUtils.currentTenantId();
+        SalesBill bill = salesBillRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> new NotFoundException("Bill not found: " + id));
         return toDto(bill, tenantService.getStoreSettings());
     }
@@ -514,9 +522,10 @@ public class BillingServiceImpl implements BillingService {
         if (status == BillStatus.HELD) {
             throw new BusinessRuleException("INVALID_STATUS_FILTER", "Use /held endpoint for parked held bills.");
         }
+        UUID tenantId = SecurityUtils.currentTenantId();
         String query = q != null ? q.trim() : "";
         TenantDtos.StoreSettingsDto storeSettings = tenantService.getStoreSettings();
-        return salesBillRepository.searchBills(status, query).stream()
+        return salesBillRepository.searchBills(tenantId, status, query).stream()
                 .limit(100)
                 .map(b -> toDto(b, storeSettings))
                 .toList();
@@ -525,7 +534,8 @@ public class BillingServiceImpl implements BillingService {
     @Override
     @Transactional
     public BillingDtos.SalesBillDto voidBill(Long id, BillingDtos.VoidBillRequest request) {
-        SalesBill bill = salesBillRepository.findById(id)
+        UUID tenantId = SecurityUtils.currentTenantId();
+        SalesBill bill = salesBillRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> new NotFoundException("Invoice not found: " + id));
         if (bill.getStatus() != BillStatus.FINALIZED) {
             throw new BusinessRuleException("INVALID_VOID_STATE",
@@ -559,6 +569,7 @@ public class BillingServiceImpl implements BillingService {
         BillingDtos.SalesBillDto afterSnapshot = toDto(saved, settings);
 
         eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
                 AuditLogEvent.AuditActionType.BILL_VOIDED,
                 "SalesBill",
                 String.valueOf(saved.getId()),

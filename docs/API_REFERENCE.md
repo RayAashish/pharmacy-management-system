@@ -10,9 +10,20 @@ Authenticated requests require `Authorization: Bearer <token>` and optionally `X
 | Method | Endpoint | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/health` | Public | Database connectivity (`UP`/`DOWN`) and Virtual Thread status |
-| `GET` | `/api/v1/settings/public` | Public | Store display name, tagline, logo URL, calendar mode, currency |
-| `GET` | `/api/v1/terminals/public` | Public | Active registered terminals (`Counter-1`, `Counter-2`, `Data-Entry-1`) |
-| `POST` | `/api/v1/auth/login` | Public | Authenticate via `username` + (`password` or `pin`) and `terminalCode` |
+| `GET` | `/api/v1/settings/public` | Public | Store display profile (`?tenantSlug=` optional, defaults to `kenish-medico`) |
+| `GET` | `/api/v1/terminals/public` | Public | Active registered terminals for a tenant (`?tenantSlug=` optional) |
+| `POST` | `/api/v1/auth/login` | Public | Authenticate via `username`/`email` + (`password` or `pin`), optional `tenantSlug` & `terminalCode` |
+| `POST` | `/api/v1/auth/register-pharmacy` | Public | Self-serve pharmacy onboarding; creates tenant, settings, admin user, `Counter-1`, returns JWT session |
+
+---
+
+## Platform SaaS Control Plane (`SUPER_ADMIN`)
+
+| Method | Endpoint | Roles | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/platform/tenants` | `SUPER_ADMIN` | List onboarded pharmacy workspaces with aggregate terminal, staff, invoice & backup counts |
+| `PATCH` | `/api/v1/platform/tenants/{id}/status` | `SUPER_ADMIN` | Activate or suspend a pharmacy tenant (`ACTIVE` / `SUSPENDED`) |
+| `PATCH` | `/api/v1/platform/tenants/{id}/tier` | `SUPER_ADMIN` | Update subscription tier (`TRIAL`, `STANDARD`, `PRO`, `ENTERPRISE`) |
 
 ---
 
@@ -66,6 +77,8 @@ Authenticated requests require `Authorization: Bearer <token>` and optionally `X
 | `GET` | `/api/v1/compliance/controlled-register` | Any authenticated | Search Controlled Drug Register (`q`, `schedule`, `status`) |
 | `GET` | `/api/v1/compliance/controlled-register/export` | Any authenticated | Download Controlled Drug Register as CSV |
 | `GET` | `/api/v1/compliance/audit-logs` | `ADMIN`, `PHARMACIST` | Query immutable `audit_logs` (`actionType`, `q`) |
-| `GET` | `/api/v1/backups` | Any authenticated | Backup overview & snapshot history |
-| `POST` | `/api/v1/backups/trigger` | `ADMIN` | Execute on-demand snapshot backup (`LocalSnapshotBackupAdapter`) |
-| `GET` | `/api/v1/backups/{id}/download` | `ADMIN` | Download snapshot file |
+| `GET` | `/api/v1/backups` | `ADMIN` | Tenant backup overview, storage target statuses (`LOCAL_VAULT`, `CLOUDFLARE_R2`, `BACKBLAZE_B2`, `AWS_S3`) & history |
+| `POST` | `/api/v1/backups/trigger` | `ADMIN` | Export GZIP + AES-256-GCM snapshot locally & trigger async multi-cloud S3 fan-out |
+| `GET` | `/api/v1/backups/{id}/download` | `ADMIN` | Download raw `.pfbackup.enc` encrypted snapshot |
+| `GET` | `/api/v1/backups/{id}/download-decrypted` | `ADMIN` | Decrypt and download readable tenant snapshot JSON |
+| `POST` | `/api/v1/backups/{id}/restore` | `ADMIN` | Decrypt and transactionally restore tenant-scoped workspace tables |

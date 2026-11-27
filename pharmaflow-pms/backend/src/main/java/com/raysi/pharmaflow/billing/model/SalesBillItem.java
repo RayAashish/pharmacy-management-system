@@ -15,10 +15,12 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.UUID;
 
 @Entity
 @Table(name = "sales_bill_items")
@@ -27,6 +29,10 @@ public class SalesBillItem {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
+
+    @TenantId
+    @Column(name = "tenant_id", nullable = false)
+    private @Nullable UUID tenantId;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "bill_id", nullable = false)
@@ -105,6 +111,8 @@ public class SalesBillItem {
     public SalesBillItem() {}
 
     public @Nullable Long getId() { return id; }
+    public @Nullable UUID getTenantId() { return tenantId; }
+    public void setTenantId(@Nullable UUID tenantId) { this.tenantId = tenantId; }
     public @Nullable SalesBill getBill() { return bill; }
     public void setBill(@Nullable SalesBill bill) { this.bill = bill; }
     public Long getItemId() { return itemId; }

@@ -2,7 +2,6 @@ package com.raysi.pharmaflow.backup.controller;
 
 import com.raysi.pharmaflow.backup.dto.BackupDtos;
 import com.raysi.pharmaflow.backup.service.BackupService;
-
 import jakarta.validation.Valid;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.io.Resource;
@@ -45,11 +44,27 @@ public class BackupController {
 
     @GetMapping("/{id}/download")
     @PreAuthorize("hasRole('ADMIN')")
-    public ResponseEntity<Resource> download(@PathVariable Long id) {
-        BackupService.BackupFileResource file = backupService.loadSnapshotFile(id);
+    public ResponseEntity<Resource> downloadEncrypted(@PathVariable Long id) {
+        BackupService.BackupFileResource file = backupService.loadEncryptedSnapshotFile(id);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.filename() + "\"")
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(file.resource());
+    }
+
+    @GetMapping("/{id}/download-decrypted")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<byte[]> downloadDecrypted(@PathVariable Long id) {
+        BackupService.DecryptedSnapshotResource file = backupService.loadDecryptedSnapshot(id);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.filename() + "\"")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(file.jsonBytes());
+    }
+
+    @PostMapping("/{id}/restore")
+    @PreAuthorize("hasRole('ADMIN')")
+    public BackupDtos.RestoreResultDto restore(@PathVariable Long id) {
+        return backupService.restoreBackup(id);
     }
 }

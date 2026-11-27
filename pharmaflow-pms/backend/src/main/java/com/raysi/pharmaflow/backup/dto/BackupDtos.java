@@ -14,6 +14,14 @@ public final class BackupDtos {
             @Nullable @Size(max = 300) String notes
     ) {}
 
+    public record CloudTargetStatusDto(
+            String providerCode,
+            String displayName,
+            String status,
+            String bucket,
+            boolean configured
+    ) {}
+
     public record BackupHistoryDto(
             Long id,
             String filename,
@@ -24,13 +32,31 @@ public final class BackupDtos {
             String status,
             String triggeredBy,
             String notes,
+            String encryptionAlgorithm,
+            String snapshotFormat,
+            String localStatus,
+            String r2Status,
+            @Nullable String r2ObjectKey,
+            String b2Status,
+            @Nullable String b2ObjectKey,
+            String s3Status,
+            @Nullable String s3ObjectKey,
             Instant createdAt
     ) {}
 
     public record BackupOverviewDto(
             String activeAdapterType,
-            boolean s3Ready,
+            String encryptionAlgorithm,
+            List<CloudTargetStatusDto> targets,
             @Nullable BackupHistoryDto latestBackup,
             List<BackupHistoryDto> history
+    ) {}
+
+    public record RestoreResultDto(
+            Long backupId,
+            String filename,
+            int restoredTables,
+            long restoredRows,
+            Instant restoredAt
     ) {}
 }

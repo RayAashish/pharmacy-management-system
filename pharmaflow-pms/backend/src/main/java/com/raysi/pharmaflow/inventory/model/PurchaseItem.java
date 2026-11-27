@@ -9,10 +9,12 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.UUID;
 
 @Entity
 @Table(name = "purchase_items")
@@ -21,6 +23,10 @@ public class PurchaseItem {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
+
+    @TenantId
+    @Column(name = "tenant_id", nullable = false)
+    private @Nullable UUID tenantId;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "purchase_invoice_id", nullable = false)
@@ -65,6 +71,8 @@ public class PurchaseItem {
     public PurchaseItem() {}
 
     public @Nullable Long getId() { return id; }
+    public @Nullable UUID getTenantId() { return tenantId; }
+    public void setTenantId(@Nullable UUID tenantId) { this.tenantId = tenantId; }
     public @Nullable PurchaseInvoice getPurchaseInvoice() { return purchaseInvoice; }
     public void setPurchaseInvoice(@Nullable PurchaseInvoice purchaseInvoice) { this.purchaseInvoice = purchaseInvoice; }
     public Long getItemId() { return itemId; }

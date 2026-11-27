@@ -13,12 +13,14 @@ import jakarta.persistence.OrderBy;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.ColumnTransformer;
+import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Entity
 @Table(name = "sales_bills")
@@ -27,6 +29,10 @@ public class SalesBill {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
+
+    @TenantId
+    @Column(name = "tenant_id", nullable = false)
+    private @Nullable UUID tenantId;
 
     @Column(name = "invoice_number", unique = true, length = 48)
     private @Nullable String invoiceNumber;
@@ -125,6 +131,8 @@ public class SalesBill {
     }
 
     public @Nullable Long getId() { return id; }
+    public @Nullable UUID getTenantId() { return tenantId; }
+    public void setTenantId(@Nullable UUID tenantId) { this.tenantId = tenantId; }
     public @Nullable String getInvoiceNumber() { return invoiceNumber; }
     public void setInvoiceNumber(@Nullable String invoiceNumber) { this.invoiceNumber = invoiceNumber; }
     public BillStatus getStatus() { return status; }

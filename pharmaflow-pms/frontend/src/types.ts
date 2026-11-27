@@ -1,4 +1,6 @@
-export type UserRole = 'ADMIN' | 'PHARMACIST' | 'CASHIER';
+export type UserRole = 'SUPER_ADMIN' | 'ADMIN' | 'PHARMACIST' | 'CASHIER';
+export type SubscriptionTier = 'TRIAL' | 'STANDARD' | 'PRO' | 'ENTERPRISE';
+export type TenantStatus = 'ACTIVE' | 'SUSPENDED';
 export type TerminalType = 'POS_COUNTER' | 'DATA_ENTRY' | 'SUPERVISOR';
 export type PaperSize = '80MM' | '58MM' | 'A4';
 export type CalendarMode = 'AD_ONLY' | 'BS_AND_AD';
@@ -11,11 +13,21 @@ export type SellUnitMode = 'PACK' | 'BASE_UNIT';
 export type PaymentMode = 'CASH' | 'QR_DIGITAL' | 'CARD' | 'CREDIT_ACCOUNT';
 export type BillStatus = 'HELD' | 'FINALIZED' | 'VOIDED';
 export type AdjustmentType = 'DAMAGED' | 'EXPIRED_WRITE_OFF' | 'STOCK_COUNT_CORRECTION' | 'RETURN_TO_SUPPLIER';
-export type AuditActionType = 'BILL_FINALIZED' | 'BILL_VOIDED' | 'STOCK_ADJUSTED' | 'PURCHASE_ADDED' | 'SETTINGS_UPDATED';
+export type AuditActionType =
+  | 'BILL_FINALIZED'
+  | 'BILL_VOIDED'
+  | 'STOCK_ADJUSTED'
+  | 'PURCHASE_ADDED'
+  | 'SETTINGS_UPDATED'
+  | 'BACKUP_CREATED'
+  | 'BACKUP_RESTORED';
 
 export interface UserAccountDto {
   id: number;
+  tenantId: string;
+  tenantSlug: string;
   username: string;
+  email: string | null;
   fullName: string;
   role: UserRole;
   active: boolean;
@@ -33,6 +45,8 @@ export interface TerminalDto {
 }
 
 export interface PublicStoreProfileDto {
+  tenantId: string;
+  tenantSlug: string;
   storeName: string;
   tagline: string;
   logoUrl: string;
@@ -41,7 +55,8 @@ export interface PublicStoreProfileDto {
 }
 
 export interface StoreSettingsDto {
-  id: number;
+  tenantId: string;
+  tenantSlug: string;
   storeName: string;
   legalName: string;
   tagline: string;
@@ -57,6 +72,39 @@ export interface StoreSettingsDto {
   fiscalYearCode: string;
   currencySymbol: string;
   updatedAt: string;
+}
+
+export interface RegisterPharmacyRequest {
+  pharmacyName: string;
+  ownerName: string;
+  username: string;
+  email: string;
+  password: string;
+  quickPin?: string | null;
+  drugLicenseNo: string;
+  taxId: string;
+  address: string;
+  phone: string;
+  currencySymbol: string;
+  calendarMode: CalendarMode;
+  receiptPaperSize: PaperSize;
+}
+
+export interface PlatformTenantSummaryDto {
+  id: string;
+  tenantSlug: string;
+  pharmacyName: string;
+  legalEntityName: string;
+  email: string;
+  phone: string;
+  subscriptionTier: SubscriptionTier | string;
+  status: TenantStatus | string;
+  terminalCount: number;
+  userCount: number;
+  invoiceCount: number;
+  lastBackupAt: string | null;
+  lastBackupStatus: string | null;
+  createdAt: string;
 }
 
 export interface LoginResponse {
@@ -322,6 +370,14 @@ export interface AuditLogDto {
   createdAt: string;
 }
 
+export interface CloudTargetStatusDto {
+  providerCode: string;
+  displayName: string;
+  status: 'ACTIVE' | 'READY_AWAITING_KEYS' | string;
+  bucket: string;
+  configured: boolean;
+}
+
 export interface BackupHistoryDto {
   id: number;
   filename: string;
@@ -329,17 +385,35 @@ export interface BackupHistoryDto {
   adapterType: string;
   fileSizeBytes: number;
   sha256Checksum: string;
-  status: 'COMPLETED' | 'FAILED';
+  status: 'COMPLETED' | 'FAILED' | string;
   triggeredBy: string;
   notes: string;
+  encryptionAlgorithm: string;
+  snapshotFormat: string;
+  localStatus: string;
+  r2Status: string;
+  r2ObjectKey: string | null;
+  b2Status: string;
+  b2ObjectKey: string | null;
+  s3Status: string;
+  s3ObjectKey: string | null;
   createdAt: string;
 }
 
 export interface BackupOverviewDto {
   activeAdapterType: string;
-  s3Ready: boolean;
+  encryptionAlgorithm: string;
+  targets: CloudTargetStatusDto[];
   latestBackup: BackupHistoryDto | null;
   history: BackupHistoryDto[];
+}
+
+export interface RestoreResultDto {
+  backupId: number;
+  filename: string;
+  restoredTables: number;
+  restoredRows: number;
+  restoredAt: string;
 }
 
 export interface HealthResponse {

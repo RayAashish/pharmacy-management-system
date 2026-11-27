@@ -11,6 +11,7 @@ import jakarta.persistence.Table;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
 @Table(name = "terminals")
@@ -20,7 +21,10 @@ public class Terminal {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
 
-    @Column(name = "code", nullable = false, unique = true, length = 40)
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId = UUID.randomUUID();
+
+    @Column(name = "code", nullable = false, length = 40)
     private String code = "";
 
     @Column(name = "name", nullable = false, length = 100)
@@ -38,7 +42,8 @@ public class Terminal {
 
     public Terminal() {}
 
-    public Terminal(String code, String name, TerminalType terminalType) {
+    public Terminal(UUID tenantId, String code, String name, TerminalType terminalType) {
+        this.tenantId = tenantId;
         this.code = code;
         this.name = name;
         this.terminalType = terminalType;
@@ -47,6 +52,8 @@ public class Terminal {
     }
 
     public @Nullable Long getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
+    public void setTenantId(UUID tenantId) { this.tenantId = tenantId; }
     public String getCode() { return code; }
     public void setCode(String code) { this.code = code; }
     public String getName() { return name; }

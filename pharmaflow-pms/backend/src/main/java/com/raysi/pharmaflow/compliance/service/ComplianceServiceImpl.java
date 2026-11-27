@@ -1,14 +1,14 @@
 package com.raysi.pharmaflow.compliance.service;
 
-import com.raysi.pharmaflow.compliance.model.AuditLog;
-import com.raysi.pharmaflow.compliance.repository.AuditLogRepository;
-import com.raysi.pharmaflow.compliance.dto.ComplianceDtos;
-import com.raysi.pharmaflow.compliance.model.ControlledDrugEntry;
-import com.raysi.pharmaflow.compliance.repository.ControlledDrugEntryRepository;
-
 import com.raysi.pharmaflow.catalog.model.DrugSchedule;
 import com.raysi.pharmaflow.common.event.AuditLogEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
+import com.raysi.pharmaflow.common.security.SecurityUtils;
+import com.raysi.pharmaflow.compliance.dto.ComplianceDtos;
+import com.raysi.pharmaflow.compliance.model.AuditLog;
+import com.raysi.pharmaflow.compliance.model.ControlledDrugEntry;
+import com.raysi.pharmaflow.compliance.repository.AuditLogRepository;
+import com.raysi.pharmaflow.compliance.repository.ControlledDrugEntryRepository;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 @Service
 public class ComplianceServiceImpl implements ComplianceService {
@@ -71,9 +72,11 @@ public class ComplianceServiceImpl implements ComplianceService {
         if (commands.isEmpty()) {
             return;
         }
+        UUID tenantId = SecurityUtils.currentTenantId();
         List<ControlledDrugEntry> entries = new ArrayList<>();
         for (ComplianceDtos.RecordControlledDispenseCommand cmd : commands) {
             ControlledDrugEntry entry = new ControlledDrugEntry();
+            entry.setTenantId(tenantId);
             entry.setBillId(cmd.billId());
             entry.setInvoiceNumber(cmd.invoiceNumber());
             entry.setItemId(cmd.itemId());
@@ -103,7 +106,8 @@ public class ComplianceServiceImpl implements ComplianceService {
     @Override
     @Transactional
     public void markBillEntriesVoided(Long billId) {
-        List<ControlledDrugEntry> entries = controlledRepo.findByBillId(billId);
+        UUID tenantId = SecurityUtils.currentTenantId();
+        List<ControlledDrugEntry> entries = controlledRepo.findByTenantIdAndBillId(tenantId, billId);
         if (entries.isEmpty()) {
             return;
         }
@@ -120,9 +124,10 @@ public class ComplianceServiceImpl implements ComplianceService {
             @Nullable DrugSchedule schedule,
             @Nullable String status
     ) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         String query = q != null ? q.trim() : "";
         String normStatus = status != null ? status.trim().toUpperCase() : "";
-        return controlledRepo.searchRegister(query, schedule, normStatus)
+        return controlledRepo.searchRegister(tenantId, query, schedule, normStatus)
                 .stream()
                 .map(this::toControlledDto)
                 .toList();
@@ -169,8 +174,9 @@ public class ComplianceServiceImpl implements ComplianceService {
             AuditLogEvent.@Nullable AuditActionType actionType,
             @Nullable String q
     ) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         String query = q != null ? q.trim() : "";
-        return auditLogRepo.searchLogs(actionType, query).stream()
+        return auditLogRepo.searchLogs(tenantId, actionType, query).stream()
                 .limit(200)
                 .map(this::toAuditDto)
                 .toList();
@@ -179,6 +185,7 @@ public class ComplianceServiceImpl implements ComplianceService {
     @EventListener
     public void onAuditLogEvent(AuditLogEvent event) {
         AuditLog log = new AuditLog();
+        log.setTenantId(event.tenantId());
         log.setActionType(event.actionType());
         log.setEntityType(event.entityType());
         log.setEntityId(event.entityId());

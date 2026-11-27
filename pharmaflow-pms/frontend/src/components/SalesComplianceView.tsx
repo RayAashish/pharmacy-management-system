@@ -441,6 +441,8 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
               <option value="STOCK_ADJUSTED">Stock Adjusted</option>
               <option value="PURCHASE_ADDED">Purchase Added</option>
               <option value="SETTINGS_UPDATED">Settings Updated</option>
+              <option value="BACKUP_CREATED">Backup Created</option>
+              <option value="BACKUP_RESTORED">Backup Restored</option>
             </select>
           </div>
 

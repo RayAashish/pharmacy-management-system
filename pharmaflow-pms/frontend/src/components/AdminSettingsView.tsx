@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Cloud,
   Database,
   Download,
+  Lock,
   Monitor,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Settings,
   Users,
@@ -58,6 +61,8 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const [users, setUsers] = useState<UserAccountDto[]>([]);
   const [savingSettings, setSavingSettings] = useState(false);
   const [runningBackup, setRunningBackup] = useState(false);
+  const [restoringId, setRestoringId] = useState<number | null>(null);
+  const [confirmRestoreId, setConfirmRestoreId] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
 
   // New Terminal form
@@ -123,7 +128,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
       const created = await pharmaApi.triggerBackup('Manual admin snapshot');
       setFeedback({
         kind: 'success',
-        text: `Snapshot ${created.filename} saved (${formatBytes(created.fileSizeBytes)}, SHA-256 verified).`,
+        text: `Encrypted ${created.encryptionAlgorithm} snapshot ${created.filename} saved (${formatBytes(created.fileSizeBytes)}, SHA-256 verified).`,
       });
       await loadAdminData();
     } catch (err) {
@@ -133,6 +138,29 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
       });
     } finally {
       setRunningBackup(false);
+    }
+  };
+
+  const handleRestoreBackup = async (backupId: number) => {
+    setRestoringId(backupId);
+    setFeedback(null);
+    try {
+      const res = await pharmaApi.restoreBackup(backupId);
+      setConfirmRestoreId(null);
+      const updatedSettings = await pharmaApi.getSettings().catch(() => null);
+      if (updatedSettings) onSettingsUpdated(updatedSettings);
+      await loadAdminData();
+      setFeedback({
+        kind: 'success',
+        text: `Restored ${res.restoredRows} rows across ${res.restoredTables} tables from ${res.filename}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Snapshot restore failed',
+      });
+    } finally {
+      setRestoringId(null);
     }
   };
 
@@ -402,15 +430,15 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           </div>
         </form>
 
-        {/* RIGHT (5 cols): Snapshot Backup Port & History */}
-        <div className="xl:col-span-5 bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+        {/* RIGHT (5 cols): Multi-Cloud Encrypted Backup Engine & Restore */}
+        <div className="xl:col-span-5 bg-white border border-[#E2E8F0] rounded-lg overflow-hidden flex flex-col">
           <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Database className="w-4 h-4 text-[#0F766E]" />
               <div>
-                <h2 className="text-sm font-semibold text-[#0F172A]">Database Backups</h2>
+                <h2 className="text-sm font-semibold text-[#0F172A]">Multi-Cloud Encrypted Backups</h2>
                 <p className="text-[10px] font-mono-num text-[#64748B]">
-                  Adapter: {backups?.activeAdapterType ?? 'LOCAL_SNAPSHOT'} · S3 Port Ready
+                  Cipher: {backups?.encryptionAlgorithm ?? 'AES-256-GCM'} · Scope: @{storeSettings.tenantSlug}
                 </p>
               </div>
             </div>
@@ -422,49 +450,170 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${runningBackup ? 'animate-spin' : ''}`} />
-              <span>{runningBackup ? 'Dumping...' : 'Trigger Backup Now'}</span>
+              <span>{runningBackup ? 'Encrypting...' : 'Trigger Backup Now'}</span>
             </button>
           </div>
+
+          {/* Cloud Storage Targets Matrix */}
+          {backups?.targets && backups.targets.length > 0 && (
+            <div className="p-3 border-b border-[#E2E8F0] bg-[#F8FAFC]/60">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B] mb-2 flex items-center gap-1">
+                <Cloud className="w-3 h-3 text-[#0F766E]" />
+                <span>Storage Targets & Fan-Out Pipeline</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {backups.targets.map((target) => {
+                  const isActive = target.configured && target.status === 'ACTIVE';
+                  return (
+                    <div
+                      key={target.providerCode}
+                      className="px-2.5 py-1.5 rounded border border-[#E2E8F0] bg-white text-[11px] flex items-center justify-between gap-1.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#0F172A] truncate">
+                          {target.displayName}
+                        </div>
+                        <div className="font-mono-num text-[10px] text-[#64748B] truncate">
+                          {target.bucket}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
+                          isActive
+                            ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                            : 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                        }`}
+                      >
+                        {isActive ? 'ACTIVE' : 'AWAITING KEYS'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="divide-y divide-[#E2E8F0] max-h-[380px] overflow-y-auto">
             {!backups || backups.history.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#64748B]">
-                No snapshots created yet. Click <strong>Trigger Backup Now</strong> to export a verified pg_dump snapshot to <code>./backups/</code>.
+                No encrypted snapshots created yet. Click <strong>Trigger Backup Now</strong> to export a GZIP + AES-256-GCM tenant snapshot to <code>./backups/{storeSettings.tenantSlug}/</code>.
               </div>
             ) : (
               backups.history.map((bk) => {
                 const dt = formatDualDate(bk.createdAt, storeSettings.calendarMode);
+                const confirming = confirmRestoreId === bk.id;
+                const restoring = restoringId === bk.id;
+                const syncBadgeStyle = (st: string) => {
+                  if (st === 'UPLOADED' || st === 'COMPLETED') {
+                    return 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]';
+                  }
+                  if (st === 'FAILED') {
+                    return 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]';
+                  }
+                  if (st === 'PENDING' || st === 'UPLOADING') {
+                    return 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]';
+                  }
+                  return 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]';
+                };
                 return (
-                  <div key={bk.id} className="p-3 text-xs flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono-num font-semibold text-[#0F172A] truncate">
-                          {bk.filename}
-                        </span>
-                        <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                            bk.status === 'COMPLETED'
-                              ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
-                              : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
-                          }`}
-                        >
-                          {bk.status}
-                        </span>
-                      </div>
-                      <div className="font-mono-num text-[10px] text-[#64748B] truncate">
-                        {formatBytes(bk.fileSizeBytes)} · SHA256: {bk.sha256Checksum.slice(0, 14)}... · {dt.primary}
+                  <div key={bk.id} className="p-3 text-xs space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono-num font-semibold text-[#0F172A] truncate max-w-[230px]">
+                            {bk.filename}
+                          </span>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              bk.status === 'COMPLETED'
+                                ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                                : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
+                            }`}
+                          >
+                            {bk.status}
+                          </span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]">
+                            <Lock className="w-2.5 h-2.5" />
+                            {bk.encryptionAlgorithm}
+                          </span>
+                        </div>
+                        <div className="font-mono-num text-[10px] text-[#64748B] truncate mt-0.5">
+                          {formatBytes(bk.fileSizeBytes)} · SHA256: {bk.sha256Checksum.slice(0, 12)}... · {dt.primary}
+                        </div>
                       </div>
                     </div>
 
+                    {/* Per-provider replication status pills */}
+                    <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono-num">
+                      <span className={`px-1.5 py-0.5 rounded border ${syncBadgeStyle(bk.localStatus)}`}>
+                        Local: {bk.localStatus}
+                      </span>
+                      <span className={`px-1.5 py-0.5 rounded border ${syncBadgeStyle(bk.r2Status)}`}>
+                        R2: {bk.r2Status}
+                      </span>
+                      <span className={`px-1.5 py-0.5 rounded border ${syncBadgeStyle(bk.b2Status)}`}>
+                        B2: {bk.b2Status}
+                      </span>
+                      <span className={`px-1.5 py-0.5 rounded border ${syncBadgeStyle(bk.s3Status)}`}>
+                        S3: {bk.s3Status}
+                      </span>
+                    </div>
+
                     {bk.status === 'COMPLETED' && (
-                      <button
-                        type="button"
-                        onClick={() => void pharmaApi.downloadBackup(bk.id, bk.filename)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium shrink-0 cursor-pointer"
-                      >
-                        <Download className="w-3 h-3 text-[#0F766E]" />
-                        <span>Download</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void pharmaApi.downloadBackup(bk.id, bk.filename)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium cursor-pointer"
+                        >
+                          <Download className="w-3 h-3 text-[#0F766E]" />
+                          <span>Encrypted .enc</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void pharmaApi.downloadDecryptedBackup(
+                              bk.id,
+                              bk.filename.replace(/\.pfbackup\.enc$/, '.json')
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium cursor-pointer"
+                        >
+                          <Download className="w-3 h-3 text-[#475569]" />
+                          <span>Decrypted .json</span>
+                        </button>
+
+                        {confirming ? (
+                          <div className="inline-flex items-center gap-1 ml-auto">
+                            <button
+                              type="button"
+                              disabled={restoring}
+                              onClick={() => void handleRestoreBackup(bk.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              <RotateCcw className={`w-3 h-3 ${restoring ? 'animate-spin' : ''}`} />
+                              <span>{restoring ? 'Restoring...' : 'Confirm Restore'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={restoring}
+                              onClick={() => setConfirmRestoreId(null)}
+                              className="px-2 py-1 rounded border border-[#CBD5E1] bg-white text-[11px] font-medium text-[#475569] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRestoreId(bk.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#B45309] text-[11px] font-semibold ml-auto cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Restore</span>
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 );

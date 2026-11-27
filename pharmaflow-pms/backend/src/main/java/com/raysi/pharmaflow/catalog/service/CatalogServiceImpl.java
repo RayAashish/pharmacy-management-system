@@ -5,9 +5,9 @@ import com.raysi.pharmaflow.catalog.model.DosageForm;
 import com.raysi.pharmaflow.catalog.model.DrugSchedule;
 import com.raysi.pharmaflow.catalog.model.MedicineItem;
 import com.raysi.pharmaflow.catalog.repository.MedicineItemRepository;
-
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
+import com.raysi.pharmaflow.common.security.SecurityUtils;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +17,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -37,8 +38,9 @@ public class CatalogServiceImpl implements CatalogService {
             @Nullable DrugSchedule schedule,
             boolean includeInactive
     ) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         String query = q != null ? q.trim() : "";
-        return medicineItemRepository.searchCatalog(query, dosageForm, schedule, includeInactive)
+        return medicineItemRepository.searchCatalog(tenantId, query, dosageForm, schedule, includeInactive)
                 .stream()
                 .map(this::toDto)
                 .toList();
@@ -47,7 +49,8 @@ public class CatalogServiceImpl implements CatalogService {
     @Override
     @Transactional(readOnly = true)
     public CatalogDtos.MedicineItemDto getMedicine(Long id) {
-        return medicineItemRepository.findById(id)
+        UUID tenantId = SecurityUtils.currentTenantId();
+        return medicineItemRepository.findByIdAndTenantId(id, tenantId)
                 .map(this::toDto)
                 .orElseThrow(() -> new NotFoundException("Medicine item not found: " + id));
     }
@@ -58,7 +61,9 @@ public class CatalogServiceImpl implements CatalogService {
         if (barcode.isBlank()) {
             return Optional.empty();
         }
-        return medicineItemRepository.findByBarcodeIgnoreCase(barcode.trim()).map(this::toDto);
+        UUID tenantId = SecurityUtils.currentTenantId();
+        return medicineItemRepository.findByTenantIdAndBarcodeIgnoreCase(tenantId, barcode.trim())
+                .map(this::toDto);
     }
 
     @Override
@@ -67,7 +72,8 @@ public class CatalogServiceImpl implements CatalogService {
         if (ids.isEmpty()) {
             return Map.of();
         }
-        return medicineItemRepository.findByIdIn(ids).stream()
+        UUID tenantId = SecurityUtils.currentTenantId();
+        return medicineItemRepository.findByTenantIdAndIdIn(tenantId, ids).stream()
                 .map(this::toDto)
                 .collect(Collectors.toMap(CatalogDtos.MedicineItemDto::id, Function.identity()));
     }
@@ -75,16 +81,18 @@ public class CatalogServiceImpl implements CatalogService {
     @Override
     @Transactional
     public CatalogDtos.MedicineItemDto createMedicine(CatalogDtos.UpsertMedicineRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
         String sku = request.sku().trim().toUpperCase();
-        if (medicineItemRepository.existsBySkuIgnoreCase(sku)) {
+        if (medicineItemRepository.existsByTenantIdAndSkuIgnoreCase(tenantId, sku)) {
             throw new BusinessRuleException("DUPLICATE_SKU", "Medicine SKU already exists: " + sku);
         }
         String barcode = normalizeBarcode(request.barcode());
-        if (barcode != null && medicineItemRepository.existsByBarcodeIgnoreCase(barcode)) {
+        if (barcode != null && medicineItemRepository.existsByTenantIdAndBarcodeIgnoreCase(tenantId, barcode)) {
             throw new BusinessRuleException("DUPLICATE_BARCODE", "Barcode already assigned: " + barcode);
         }
 
         MedicineItem item = new MedicineItem();
+        item.setTenantId(tenantId);
         applyRequest(item, sku, barcode, request);
         item.setCreatedAt(Instant.now());
         item.setUpdatedAt(Instant.now());
@@ -94,16 +102,17 @@ public class CatalogServiceImpl implements CatalogService {
     @Override
     @Transactional
     public CatalogDtos.MedicineItemDto updateMedicine(Long id, CatalogDtos.UpsertMedicineRequest request) {
-        MedicineItem item = medicineItemRepository.findById(id)
+        UUID tenantId = SecurityUtils.currentTenantId();
+        MedicineItem item = medicineItemRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> new NotFoundException("Medicine item not found: " + id));
 
         String sku = request.sku().trim().toUpperCase();
-        if (!sku.equalsIgnoreCase(item.getSku()) && medicineItemRepository.existsBySkuIgnoreCase(sku)) {
+        if (!sku.equalsIgnoreCase(item.getSku()) && medicineItemRepository.existsByTenantIdAndSkuIgnoreCase(tenantId, sku)) {
             throw new BusinessRuleException("DUPLICATE_SKU", "Medicine SKU already exists: " + sku);
         }
         String barcode = normalizeBarcode(request.barcode());
         if (barcode != null && !barcode.equalsIgnoreCase(item.getBarcode() != null ? item.getBarcode() : "")
-                && medicineItemRepository.existsByBarcodeIgnoreCase(barcode)) {
+                && medicineItemRepository.existsByTenantIdAndBarcodeIgnoreCase(tenantId, barcode)) {
             throw new BusinessRuleException("DUPLICATE_BARCODE", "Barcode already assigned: " + barcode);
         }
 

@@ -5,9 +5,12 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
 
 public record AuthenticatedUser(
         Long id,
+        UUID tenantId,
+        String tenantSlug,
         String username,
         String fullName,
         String role,

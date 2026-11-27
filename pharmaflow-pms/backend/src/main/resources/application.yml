@@ -33,9 +33,27 @@ pharmaflow:
     secret: ${PHARMAFLOW_JWT_SECRET:PharmaFlowLocalDevSigningSecretKeyChangeInProduction2026UltraSecureKey!}
     expiration-hours: 16
   backup:
-    provider: ${PHARMAFLOW_BACKUP_PROVIDER:local}
     local-dir: ${PHARMAFLOW_BACKUP_DIR:auto}
-    s3:
-      bucket: ${PHARMAFLOW_S3_BUCKET:}
-      region: ${PHARMAFLOW_S3_REGION:us-east-1}
-      prefix: ${PHARMAFLOW_S3_PREFIX:pharmaflow-backups/}
+    encryption-master-key: ${BACKUP_ENCRYPTION_MASTER_KEY:}
+    providers:
+      r2:
+        enabled: ${R2_ENABLED:false}
+        endpoint: ${R2_ENDPOINT:}
+        region: ${R2_REGION:auto}
+        bucket: ${R2_BUCKET:pharmaflow-backups}
+        access-key: ${R2_ACCESS_KEY:}
+        secret-key: ${R2_SECRET_KEY:}
+      b2:
+        enabled: ${B2_ENABLED:false}
+        endpoint: ${B2_ENDPOINT:}
+        region: ${B2_REGION:}
+        bucket: ${B2_BUCKET:pharmaflow-b2-backups}
+        access-key: ${B2_ACCESS_KEY:}
+        secret-key: ${B2_SECRET_KEY:}
+      s3:
+        enabled: ${AWS_S3_ENABLED:false}
+        endpoint: ${AWS_S3_ENDPOINT:https://s3.ap-south-1.amazonaws.com}
+        region: ${AWS_S3_REGION:ap-south-1}
+        bucket: ${AWS_S3_BUCKET:pharmaflow-aws-backups}
+        access-key: ${AWS_S3_ACCESS_KEY:}
+        secret-key: ${AWS_S3_SECRET_KEY:}

@@ -11,6 +11,7 @@ import jakarta.persistence.Table;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
 @Table(name = "users")
@@ -20,8 +21,14 @@ public class UserAccount {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private @Nullable Long id;
 
-    @Column(name = "username", nullable = false, unique = true, length = 64)
+    @Column(name = "tenant_id", nullable = false)
+    private UUID tenantId = UUID.randomUUID();
+
+    @Column(name = "username", nullable = false, length = 64)
     private String username = "";
+
+    @Column(name = "email", length = 160)
+    private @Nullable String email;
 
     @Column(name = "full_name", nullable = false, length = 120)
     private String fullName = "";
@@ -47,8 +54,18 @@ public class UserAccount {
 
     public UserAccount() {}
 
-    public UserAccount(String username, String fullName, String passwordHash, @Nullable String pinHash, UserRole role) {
+    public UserAccount(
+            UUID tenantId,
+            String username,
+            @Nullable String email,
+            String fullName,
+            String passwordHash,
+            @Nullable String pinHash,
+            UserRole role
+    ) {
+        this.tenantId = tenantId;
         this.username = username;
+        this.email = email;
         this.fullName = fullName;
         this.passwordHash = passwordHash;
         this.pinHash = pinHash;
@@ -59,8 +76,12 @@ public class UserAccount {
     }
 
     public @Nullable Long getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
+    public void setTenantId(UUID tenantId) { this.tenantId = tenantId; }
     public String getUsername() { return username; }
     public void setUsername(String username) { this.username = username; }
+    public @Nullable String getEmail() { return email; }
+    public void setEmail(@Nullable String email) { this.email = email; }
     public String getFullName() { return fullName; }
     public void setFullName(String fullName) { this.fullName = fullName; }
     public String getPasswordHash() { return passwordHash; }
