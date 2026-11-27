@@ -1,6 +1,7 @@
 package com.raysi.pharmaflow.tenant.model;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -32,7 +33,11 @@ public class Terminal {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "terminal_type", nullable = false, length = 24)
-    private TerminalType terminalType = TerminalType.POS_COUNTER;
+    private TerminalType terminalType = TerminalType.HYBRID;
+
+    @Convert(converter = PaperSize.NullableJpaConverter.class)
+    @Column(name = "receipt_paper_size", length = 20)
+    private @Nullable PaperSize receiptPaperSize;
 
     @Column(name = "active", nullable = false)
     private boolean active = true;
@@ -43,10 +48,21 @@ public class Terminal {
     public Terminal() {}
 
     public Terminal(UUID tenantId, String code, String name, TerminalType terminalType) {
+        this(tenantId, code, name, terminalType, null);
+    }
+
+    public Terminal(
+            UUID tenantId,
+            String code,
+            String name,
+            TerminalType terminalType,
+            @Nullable PaperSize receiptPaperSize
+    ) {
         this.tenantId = tenantId;
         this.code = code;
         this.name = name;
         this.terminalType = terminalType;
+        this.receiptPaperSize = receiptPaperSize;
         this.active = true;
         this.lastSeenAt = Instant.now();
     }
@@ -60,6 +76,8 @@ public class Terminal {
     public void setName(String name) { this.name = name; }
     public TerminalType getTerminalType() { return terminalType; }
     public void setTerminalType(TerminalType terminalType) { this.terminalType = terminalType; }
+    public @Nullable PaperSize getReceiptPaperSize() { return receiptPaperSize; }
+    public void setReceiptPaperSize(@Nullable PaperSize receiptPaperSize) { this.receiptPaperSize = receiptPaperSize; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
     public Instant getLastSeenAt() { return lastSeenAt; }

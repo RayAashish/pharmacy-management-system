@@ -10,18 +10,26 @@ import com.raysi.pharmaflow.common.exception.InsufficientStockException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
 import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
+import com.raysi.pharmaflow.inventory.model.AdjustmentType;
 import com.raysi.pharmaflow.inventory.model.ExpiryStatus;
 import com.raysi.pharmaflow.inventory.model.PurchaseInvoice;
 import com.raysi.pharmaflow.inventory.model.PurchaseItem;
+import com.raysi.pharmaflow.inventory.model.QuarantineStockLog;
 import com.raysi.pharmaflow.inventory.model.SellUnitMode;
 import com.raysi.pharmaflow.inventory.model.StockAdjustment;
 import com.raysi.pharmaflow.inventory.model.StockBatch;
 import com.raysi.pharmaflow.inventory.model.StockFilter;
 import com.raysi.pharmaflow.inventory.model.Supplier;
+import com.raysi.pharmaflow.inventory.model.SupplierReturn;
+import com.raysi.pharmaflow.inventory.model.SupplierReturnItem;
 import com.raysi.pharmaflow.inventory.repository.PurchaseInvoiceRepository;
+import com.raysi.pharmaflow.inventory.repository.QuarantineStockLogRepository;
 import com.raysi.pharmaflow.inventory.repository.StockAdjustmentRepository;
 import com.raysi.pharmaflow.inventory.repository.StockBatchRepository;
 import com.raysi.pharmaflow.inventory.repository.SupplierRepository;
+import com.raysi.pharmaflow.inventory.repository.SupplierReturnRepository;
+import com.raysi.pharmaflow.tenant.dto.TenantDtos;
+import com.raysi.pharmaflow.tenant.service.TenantService;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -55,6 +63,9 @@ public class InventoryServiceImpl implements InventoryService {
     private final StockBatchRepository stockBatchRepository;
     private final PurchaseInvoiceRepository purchaseInvoiceRepository;
     private final StockAdjustmentRepository stockAdjustmentRepository;
+    private final QuarantineStockLogRepository quarantineStockLogRepository;
+    private final SupplierReturnRepository supplierReturnRepository;
+    private final TenantService tenantService;
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
 
@@ -64,6 +75,9 @@ public class InventoryServiceImpl implements InventoryService {
             StockBatchRepository stockBatchRepository,
             PurchaseInvoiceRepository purchaseInvoiceRepository,
             StockAdjustmentRepository stockAdjustmentRepository,
+            QuarantineStockLogRepository quarantineStockLogRepository,
+            SupplierReturnRepository supplierReturnRepository,
+            TenantService tenantService,
             ApplicationEventPublisher eventPublisher,
             TransactionTemplate transactionTemplate
     ) {
@@ -72,6 +86,9 @@ public class InventoryServiceImpl implements InventoryService {
         this.stockBatchRepository = stockBatchRepository;
         this.purchaseInvoiceRepository = purchaseInvoiceRepository;
         this.stockAdjustmentRepository = stockAdjustmentRepository;
+        this.quarantineStockLogRepository = quarantineStockLogRepository;
+        this.supplierReturnRepository = supplierReturnRepository;
+        this.tenantService = tenantService;
         this.eventPublisher = eventPublisher;
         this.transactionTemplate = transactionTemplate;
     }
@@ -79,11 +96,31 @@ public class InventoryServiceImpl implements InventoryService {
     @Override
     @Transactional(readOnly = true)
     public List<InventoryDtos.PosSearchItemDto> searchPosCatalog(@Nullable String q) {
-        UUID tenantId = SecurityUtils.currentTenantId();
         List<CatalogDtos.MedicineItemDto> medicines = catalogService.searchMedicines(q, null, null, false);
+        return buildPosSearchItems(medicines);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryDtos.PosSearchItemDto> findGenericSubstitutes(Long itemId) {
+        CatalogDtos.MedicineItemDto target = catalogService.getMedicine(itemId);
+        List<CatalogDtos.MedicineItemDto> sameSalt = catalogService.findActiveByGenericSalt(target.genericSalt())
+                .stream()
+                .filter(m -> !Objects.equals(m.id(), itemId))
+                .toList();
+        return buildPosSearchItems(sameSalt).stream()
+                .filter(pos -> pos.totalAvailableBaseUnits() > 0 && !pos.validBatches().isEmpty())
+                .sorted(Comparator.comparing(
+                        (InventoryDtos.PosSearchItemDto p) -> p.validBatches().getFirst().expiryDate()
+                ))
+                .toList();
+    }
+
+    private List<InventoryDtos.PosSearchItemDto> buildPosSearchItems(List<CatalogDtos.MedicineItemDto> medicines) {
         if (medicines.isEmpty()) {
             return List.of();
         }
+        UUID tenantId = SecurityUtils.currentTenantId();
         List<Long> itemIds = medicines.stream().map(CatalogDtos.MedicineItemDto::id).toList();
         Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository
                 .findByTenantIdAndItemIdInOrderByExpiryDateAscIdAsc(tenantId, itemIds)
@@ -621,6 +658,433 @@ public class InventoryServiceImpl implements InventoryService {
             batch.setUpdatedAt(Instant.now());
         }
         stockBatchRepository.saveAllAndFlush(batches);
+    }
+
+    @Override
+    @Transactional
+    public InventoryDtos.StockBatchSnapshotDto restoreBatchForResellableReturn(Long batchId, long baseUnitsToRestore) {
+        if (baseUnitsToRestore <= 0) {
+            throw new BusinessRuleException("INVALID_RETURN_QUANTITY", "Returned quantity must be positive.");
+        }
+        UUID tenantId = SecurityUtils.currentTenantId();
+        StockBatch batch = stockBatchRepository.findByIdAndTenantId(batchId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Batch not found for return restoration: " + batchId));
+        if (!batch.getExpiryDate().isAfter(LocalDate.now())) {
+            throw new BusinessRuleException(
+                    "BATCH_EXPIRED_USE_QUARANTINE",
+                    "Batch " + batch.getBatchNumber() + " expired on " + batch.getExpiryDate()
+                            + " and cannot be restored to resellable shelf stock. Route to QUARANTINE_EXPIRED instead."
+            );
+        }
+        batch.setBaseUnitsAvailable(batch.getBaseUnitsAvailable() + baseUnitsToRestore);
+        batch.setUpdatedAt(Instant.now());
+        StockBatch saved = stockBatchRepository.saveAndFlush(batch);
+        return toBatchSnapshot(saved);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public InventoryDtos.StockBatchSnapshotDto getBatchSnapshotForReturn(Long itemId, Long batchId) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        StockBatch batch = stockBatchRepository.findByIdAndTenantId(batchId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Stock batch not found: " + batchId));
+        if (!Objects.equals(batch.getItemId(), itemId)) {
+            throw new BusinessRuleException("BATCH_MISMATCH", "Selected batch does not belong to medicine item #" + itemId);
+        }
+        return toBatchSnapshot(batch);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryDtos.QuarantineStockLogDto> listQuarantineLogs(@Nullable String status) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        List<QuarantineStockLog> logs = status != null && !status.isBlank()
+                ? quarantineStockLogRepository.findByTenantIdAndStatusOrderByCreatedAtDesc(tenantId, status.trim().toUpperCase())
+                : quarantineStockLogRepository.findTop100ByTenantIdOrderByCreatedAtDesc(tenantId);
+        return mapQuarantineDtos(tenantId, logs);
+    }
+
+    @Override
+    @Transactional
+    public InventoryDtos.QuarantineStockLogDto recordManualQuarantine(InventoryDtos.CreateQuarantineRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        String sourceType = request.sourceType().trim().toUpperCase();
+        if (!"SHELF_DAMAGE".equals(sourceType) && !"EXPIRED".equals(sourceType)) {
+            throw new BusinessRuleException("INVALID_QUARANTINE_SOURCE", "Manual quarantine source must be SHELF_DAMAGE or EXPIRED.");
+        }
+        StockBatch batch = stockBatchRepository.findByIdAndTenantId(request.batchId(), tenantId)
+                .orElseThrow(() -> new NotFoundException("Stock batch not found: " + request.batchId()));
+        if (batch.getBaseUnitsAvailable() < request.baseUnits()) {
+            throw new InsufficientStockException("Cannot quarantine more units than available in batch " + batch.getBatchNumber());
+        }
+        long previous = batch.getBaseUnitsAvailable();
+        batch.setBaseUnitsAvailable(previous - request.baseUnits());
+        batch.setUpdatedAt(Instant.now());
+        stockBatchRepository.saveAndFlush(batch);
+
+        StockAdjustment adj = new StockAdjustment();
+        adj.setTenantId(tenantId);
+        adj.setBatchId(Objects.requireNonNull(batch.getId()));
+        adj.setItemId(batch.getItemId());
+        adj.setDeltaBaseUnits(-request.baseUnits());
+        adj.setPreviousBaseUnits(previous);
+        adj.setNewBaseUnits(batch.getBaseUnitsAvailable());
+        adj.setAdjustmentType("EXPIRED".equals(sourceType) ? AdjustmentType.EXPIRED_WRITE_OFF : AdjustmentType.DAMAGED);
+        adj.setReason("Quarantined: " + request.reason().trim());
+        adj.setAdjustedBy(SecurityUtils.currentUsername());
+        adj.setTerminalCode(SecurityUtils.currentTerminalCode());
+        adj.setCreatedAt(Instant.now());
+        StockAdjustment savedAdj = stockAdjustmentRepository.save(adj);
+
+        return recordQuarantineInternal(
+                tenantId,
+                batch,
+                sourceType,
+                savedAdj.getId(),
+                request.baseUnits(),
+                request.reason().trim()
+        );
+    }
+
+    @Override
+    @Transactional
+    public InventoryDtos.QuarantineStockLogDto recordSalesReturnQuarantine(
+            Long itemId,
+            Long batchId,
+            @Nullable Long salesReturnId,
+            long baseUnits,
+            String sourceType,
+            String reason
+    ) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        StockBatch batch = stockBatchRepository.findByIdAndTenantId(batchId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Batch not found for quarantine log: " + batchId));
+        if (!Objects.equals(batch.getItemId(), itemId)) {
+            throw new BusinessRuleException("BATCH_MISMATCH", "Batch does not belong to returned medicine.");
+        }
+        return recordQuarantineInternal(tenantId, batch, sourceType, salesReturnId, baseUnits, reason);
+    }
+
+    private InventoryDtos.QuarantineStockLogDto recordQuarantineInternal(
+            UUID tenantId,
+            StockBatch batch,
+            String sourceType,
+            @Nullable Long sourceRefId,
+            long baseUnits,
+            String reason
+    ) {
+        QuarantineStockLog qLog = new QuarantineStockLog();
+        qLog.setTenantId(tenantId);
+        qLog.setItemId(batch.getItemId());
+        qLog.setBatchId(Objects.requireNonNull(batch.getId()));
+        qLog.setSourceType(sourceType);
+        qLog.setSourceRefId(sourceRefId);
+        qLog.setBaseUnits(baseUnits);
+        qLog.setReason(reason);
+        qLog.setStatus("PENDING_SUPPLIER_RETURN");
+        qLog.setCreatedAt(Instant.now());
+        QuarantineStockLog saved = quarantineStockLogRepository.saveAndFlush(qLog);
+
+        CatalogDtos.MedicineItemDto item = catalogService.getMedicine(batch.getItemId());
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.QUARANTINE_LOGGED,
+                "QuarantineStockLog",
+                String.valueOf(saved.getId()),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Quarantined " + baseUnits + " base units of " + item.brandName() + " [" + batch.getBatchNumber() + "] (" + sourceType + ")",
+                null,
+                java.util.Map.of("quarantineLogId", Objects.requireNonNull(saved.getId()), "batchId", batch.getId(), "baseUnits", baseUnits)
+        ));
+        return toQuarantineDto(saved, item, batch);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryDtos.SupplierReturnDto> listSupplierReturns() {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        List<SupplierReturn> returns = supplierReturnRepository.findTop50ByTenantIdOrderByCreatedAtDesc(tenantId);
+        if (returns.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Supplier> suppliersById = supplierRepository.findByTenantIdOrderByNameAsc(tenantId).stream()
+                .filter(s -> s.getId() != null)
+                .collect(Collectors.toMap(s -> Objects.requireNonNull(s.getId()), s -> s));
+        Set<Long> itemIds = returns.stream()
+                .flatMap(r -> r.getItems().stream())
+                .map(SupplierReturnItem::getItemId)
+                .collect(Collectors.toSet());
+        Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
+        TenantDtos.StoreSettingsDto storeSettings = tenantService.getStoreSettings();
+
+        return returns.stream()
+                .map(sr -> toSupplierReturnDto(sr, suppliersById.get(sr.getSupplierId()), catalogMap, storeSettings))
+                .toList();
+    }
+
+    @Override
+    public InventoryDtos.SupplierReturnDto createSupplierReturn(InventoryDtos.CreateSupplierReturnRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        for (int attempt = 1; attempt <= MAX_PURCHASE_OPTIMISTIC_RETRIES; attempt++) {
+            try {
+                InventoryDtos.SupplierReturnDto result = transactionTemplate.execute(
+                        status -> executeCreateSupplierReturn(tenantId, request)
+                );
+                if (result != null) {
+                    return result;
+                }
+            } catch (ObjectOptimisticLockingFailureException ex) {
+                if (attempt == MAX_PURCHASE_OPTIMISTIC_RETRIES) {
+                    throw new ConcurrencyConflictException("Concurrent stock modification while creating supplier debit note. Please retry.");
+                }
+            }
+        }
+        throw new ConcurrencyConflictException("Unable to create supplier return due to lock contention.");
+    }
+
+    private InventoryDtos.SupplierReturnDto executeCreateSupplierReturn(
+            UUID tenantId,
+            InventoryDtos.CreateSupplierReturnRequest request
+    ) {
+        Supplier supplier = supplierRepository.findByIdAndTenantId(request.supplierId(), tenantId)
+                .orElseThrow(() -> new NotFoundException("Supplier not found: " + request.supplierId()));
+
+        TenantDtos.StoreSettingsDto storeSettings = tenantService.getStoreSettings();
+        TenantDtos.TerminalDto terminal = tenantService.resolveCurrentTerminal();
+
+        SupplierReturn sr = new SupplierReturn();
+        sr.setTenantId(tenantId);
+        sr.setSupplierId(Objects.requireNonNull(supplier.getId()));
+        sr.setTerminalId(terminal.id());
+        sr.setTerminalCode(terminal.code());
+        sr.setTerminalDisplayName(terminal.displayName());
+        sr.setCreatedBy(SecurityUtils.currentUsername());
+        sr.setReturnDate(request.returnDate());
+        sr.setNotes(request.notes() != null ? request.notes().trim() : "");
+        sr.setCreatedAt(Instant.now());
+
+        BigDecimal subtotal = BigDecimal.ZERO;
+        BigDecimal taxTotal = BigDecimal.ZERO;
+        Set<Long> itemIds = new java.util.HashSet<>();
+
+        for (InventoryDtos.CreateSupplierReturnLineRequest lineReq : request.items()) {
+            QuarantineStockLog qLog = null;
+            if (lineReq.quarantineLogId() != null) {
+                qLog = quarantineStockLogRepository.findByIdAndTenantId(lineReq.quarantineLogId(), tenantId)
+                        .orElseThrow(() -> new NotFoundException("Quarantine stock entry not found: " + lineReq.quarantineLogId()));
+                if (!"PENDING_SUPPLIER_RETURN".equals(qLog.getStatus())) {
+                    throw new BusinessRuleException("INVALID_QUARANTINE_STATUS", "Quarantine entry #" + qLog.getId() + " is already " + qLog.getStatus());
+                }
+                if (!Objects.equals(qLog.getBatchId(), lineReq.batchId())) {
+                    throw new BusinessRuleException("QUARANTINE_BATCH_MISMATCH", "Quarantine entry batch mismatch.");
+                }
+                if (lineReq.baseUnitsReturned() > qLog.getBaseUnits()) {
+                    throw new BusinessRuleException("EXCEEDS_QUARANTINE_UNITS", "Return units exceed quarantined quantity (" + qLog.getBaseUnits() + ").");
+                }
+            }
+
+            StockBatch batch = stockBatchRepository.findByIdAndTenantId(lineReq.batchId(), tenantId)
+                    .orElseThrow(() -> new NotFoundException("Stock batch not found: " + lineReq.batchId()));
+            CatalogDtos.MedicineItemDto med = catalogService.getMedicine(batch.getItemId());
+            itemIds.add(med.id());
+
+            if (qLog != null) {
+                if (lineReq.baseUnitsReturned() == qLog.getBaseUnits()) {
+                    qLog.setStatus("RETURNED_TO_SUPPLIER");
+                } else {
+                    qLog.setBaseUnits(qLog.getBaseUnits() - lineReq.baseUnitsReturned());
+                }
+                quarantineStockLogRepository.save(qLog);
+            } else {
+                long prevAvail = batch.getBaseUnitsAvailable();
+                if (prevAvail < lineReq.baseUnitsReturned()) {
+                    throw new InsufficientStockException(
+                            "Insufficient batch units in " + batch.getBatchNumber() + " to return to supplier ("
+                                    + prevAvail + " available, " + lineReq.baseUnitsReturned() + " requested)"
+                    );
+                }
+                batch.setBaseUnitsAvailable(prevAvail - lineReq.baseUnitsReturned());
+                batch.setUpdatedAt(Instant.now());
+                stockBatchRepository.saveAndFlush(batch);
+
+                StockAdjustment adj = new StockAdjustment();
+                adj.setTenantId(tenantId);
+                adj.setBatchId(Objects.requireNonNull(batch.getId()));
+                adj.setItemId(med.id());
+                adj.setDeltaBaseUnits(-lineReq.baseUnitsReturned());
+                adj.setPreviousBaseUnits(prevAvail);
+                adj.setNewBaseUnits(batch.getBaseUnitsAvailable());
+                adj.setAdjustmentType(AdjustmentType.RETURN_TO_SUPPLIER);
+                adj.setReason(lineReq.reason() != null && !lineReq.reason().isBlank()
+                        ? lineReq.reason().trim()
+                        : "Supplier debit return to " + supplier.getName());
+                adj.setAdjustedBy(SecurityUtils.currentUsername());
+                adj.setTerminalCode(terminal.code());
+                adj.setCreatedAt(Instant.now());
+                stockAdjustmentRepository.save(adj);
+            }
+
+            BigDecimal lineNet = batch.getPurchaseRatePerPack()
+                    .multiply(BigDecimal.valueOf(lineReq.baseUnitsReturned()))
+                    .divide(BigDecimal.valueOf(batch.getUnitsPerPackSnapshot()), 2, RoundingMode.HALF_UP);
+            BigDecimal lineTax = lineNet.multiply(med.taxRatePercent()).divide(HUNDRED, 2, RoundingMode.HALF_UP);
+            BigDecimal lineTotal = lineNet.add(lineTax);
+
+            subtotal = subtotal.add(lineNet);
+            taxTotal = taxTotal.add(lineTax);
+
+            SupplierReturnItem item = new SupplierReturnItem();
+            item.setTenantId(tenantId);
+            item.setQuarantineLogId(qLog != null ? qLog.getId() : null);
+            item.setItemId(med.id());
+            item.setBatchId(Objects.requireNonNull(batch.getId()));
+            item.setBatchNumber(batch.getBatchNumber());
+            item.setExpiryDate(batch.getExpiryDate());
+            item.setBaseUnitsReturned(lineReq.baseUnitsReturned());
+            item.setUnitsPerPack(med.unitsPerPack());
+            item.setPurchaseRatePerPack(batch.getPurchaseRatePerPack());
+            item.setTaxRatePercent(med.taxRatePercent());
+            item.setLineTotal(lineTotal);
+            item.setReason(lineReq.reason() != null && !lineReq.reason().isBlank()
+                    ? lineReq.reason().trim()
+                    : (qLog != null ? qLog.getReason() : "Expired / Return to supplier"));
+            sr.addItem(item);
+        }
+
+        Long seq = supplierReturnRepository.nextPurchaseReturnSequenceForTenant(tenantId);
+        String prnNumber = "PRN-" + storeSettings.fiscalYearCode() + "-" + String.format("%06d", seq);
+        sr.setDebitNoteNumber(prnNumber);
+        sr.setSubtotal(subtotal.setScale(2, RoundingMode.HALF_UP));
+        sr.setTaxAmount(taxTotal.setScale(2, RoundingMode.HALF_UP));
+        sr.setTotalAmount(subtotal.add(taxTotal).setScale(2, RoundingMode.HALF_UP));
+
+        SupplierReturn saved = supplierReturnRepository.saveAndFlush(sr);
+        Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
+        InventoryDtos.SupplierReturnDto dto = toSupplierReturnDto(saved, supplier, catalogMap, storeSettings);
+
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.SUPPLIER_RETURN,
+                "SupplierReturn",
+                String.valueOf(saved.getId()),
+                SecurityUtils.currentUsername(),
+                terminal.code(),
+                "Issued Supplier Debit Note " + prnNumber + " to " + supplier.getName() + " (total " + saved.getTotalAmount() + ")",
+                null,
+                dto
+        ));
+
+        return dto;
+    }
+
+    private List<InventoryDtos.QuarantineStockLogDto> mapQuarantineDtos(UUID tenantId, List<QuarantineStockLog> logs) {
+        if (logs.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> itemIds = logs.stream().map(QuarantineStockLog::getItemId).collect(Collectors.toSet());
+        Set<Long> batchIds = logs.stream().map(QuarantineStockLog::getBatchId).collect(Collectors.toSet());
+        Map<Long, CatalogDtos.MedicineItemDto> items = catalogService.getMedicinesByIds(itemIds);
+        Map<Long, StockBatch> batches = stockBatchRepository.findByTenantIdAndIdIn(tenantId, batchIds).stream()
+                .filter(b -> b.getId() != null)
+                .collect(Collectors.toMap(b -> Objects.requireNonNull(b.getId()), b -> b));
+        return logs.stream()
+                .map(q -> toQuarantineDto(q, items.get(q.getItemId()), batches.get(q.getBatchId())))
+                .toList();
+    }
+
+    private InventoryDtos.QuarantineStockLogDto toQuarantineDto(
+            QuarantineStockLog q,
+            CatalogDtos.@Nullable MedicineItemDto item,
+            @Nullable StockBatch batch
+    ) {
+        int unitsPerPack = item != null ? item.unitsPerPack() : (batch != null ? batch.getUnitsPerPackSnapshot() : 1);
+        String unitsDisplay = item != null
+                ? InventoryService.formatStockDisplay(q.getBaseUnits(), unitsPerPack, item.dosageForm(), item.unitType())
+                : q.getBaseUnits() + " units";
+        return new InventoryDtos.QuarantineStockLogDto(
+                Objects.requireNonNull(q.getId()),
+                q.getItemId(),
+                item != null ? item.brandName() : "Item #" + q.getItemId(),
+                item != null ? item.genericSalt() : "",
+                q.getBatchId(),
+                batch != null ? batch.getBatchNumber() : "Batch #" + q.getBatchId(),
+                batch != null ? batch.getExpiryDate() : LocalDate.now(),
+                batch != null ? batch.getPurchaseRatePerPack() : BigDecimal.ZERO,
+                unitsPerPack,
+                q.getSourceType(),
+                q.getSourceRefId(),
+                q.getBaseUnits(),
+                unitsDisplay,
+                q.getReason(),
+                q.getStatus(),
+                q.getCreatedAt()
+        );
+    }
+
+    private InventoryDtos.SupplierReturnDto toSupplierReturnDto(
+            SupplierReturn sr,
+            @Nullable Supplier supplier,
+            Map<Long, CatalogDtos.MedicineItemDto> catalogMap,
+            TenantDtos.StoreSettingsDto storeSettings
+    ) {
+        List<InventoryDtos.SupplierReturnItemDto> itemDtos = sr.getItems().stream().map(si -> {
+            CatalogDtos.MedicineItemDto med = catalogMap.get(si.getItemId());
+            String display = med != null
+                    ? InventoryService.formatStockDisplay(si.getBaseUnitsReturned(), si.getUnitsPerPack(), med.dosageForm(), med.unitType())
+                    : si.getBaseUnitsReturned() + " units";
+            return new InventoryDtos.SupplierReturnItemDto(
+                    Objects.requireNonNull(si.getId()),
+                    si.getQuarantineLogId(),
+                    si.getItemId(),
+                    med != null ? med.brandName() : "Item #" + si.getItemId(),
+                    med != null ? med.genericSalt() : "",
+                    si.getBatchId(),
+                    si.getBatchNumber(),
+                    si.getExpiryDate(),
+                    si.getBaseUnitsReturned(),
+                    display,
+                    si.getUnitsPerPack(),
+                    si.getPurchaseRatePerPack(),
+                    si.getTaxRatePercent(),
+                    si.getLineTotal(),
+                    si.getReason()
+            );
+        }).toList();
+
+        return new InventoryDtos.SupplierReturnDto(
+                Objects.requireNonNull(sr.getId()),
+                sr.getDebitNoteNumber(),
+                sr.getSupplierId(),
+                supplier != null ? supplier.getName() : "Supplier #" + sr.getSupplierId(),
+                supplier != null ? supplier.getTaxId() : "",
+                supplier != null ? supplier.getPhone() : "",
+                sr.getTerminalId(),
+                sr.getTerminalCode(),
+                sr.getTerminalDisplayName(),
+                sr.getCreatedBy(),
+                sr.getReturnDate(),
+                sr.getSubtotal(),
+                sr.getTaxAmount(),
+                sr.getTotalAmount(),
+                sr.getNotes(),
+                sr.getCreatedAt(),
+                itemDtos,
+                storeSettings
+        );
+    }
+
+    private InventoryDtos.StockBatchSnapshotDto toBatchSnapshot(StockBatch b) {
+        return new InventoryDtos.StockBatchSnapshotDto(
+                Objects.requireNonNull(b.getId()),
+                b.getItemId(),
+                b.getBatchNumber(),
+                b.getExpiryDate(),
+                b.getMrpPerPack(),
+                b.getPurchaseRatePerPack(),
+                b.getUnitsPerPackSnapshot(),
+                b.getBaseUnitsAvailable()
+        );
     }
 
     private InventoryDtos.StockBatchDto toBatchDto(StockBatch b, CatalogDtos.MedicineItemDto item, LocalDate today) {

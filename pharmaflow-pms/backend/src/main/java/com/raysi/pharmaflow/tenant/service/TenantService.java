@@ -22,7 +22,15 @@ public interface TenantService {
 
     TenantDtos.TerminalDto createTerminal(TenantDtos.CreateTerminalRequest request);
 
+    TenantDtos.TerminalDto updateTerminal(Long id, TenantDtos.UpdateTerminalRequest request);
+
+    TenantDtos.TerminalDto updateTerminalStatus(Long id, boolean active);
+
     TenantDtos.TerminalDto toggleTerminal(Long id);
+
+    TenantDtos.TerminalDto resolveCurrentTerminal();
+
+    String verifySupervisorPin(String rawPin);
 
     void touchTerminalHeartbeat(String terminalCode);
 

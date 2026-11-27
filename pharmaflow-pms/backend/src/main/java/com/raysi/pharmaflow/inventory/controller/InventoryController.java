@@ -34,6 +34,25 @@ public class InventoryController {
         return inventoryService.searchPosCatalog(q);
     }
 
+    @GetMapping("/substitutes")
+    public List<InventoryDtos.PosSearchItemDto> genericSubstitutes(@RequestParam Long itemId) {
+        return inventoryService.findGenericSubstitutes(itemId);
+    }
+
+    @GetMapping("/quarantine")
+    public List<InventoryDtos.QuarantineStockLogDto> listQuarantine(@RequestParam(required = false) @Nullable String status) {
+        return inventoryService.listQuarantineLogs(status);
+    }
+
+    @PostMapping("/quarantine")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
+    public InventoryDtos.QuarantineStockLogDto recordQuarantine(
+            @Valid @RequestBody InventoryDtos.CreateQuarantineRequest request
+    ) {
+        return inventoryService.recordManualQuarantine(request);
+    }
+
     @GetMapping
     public List<InventoryDtos.InventoryItemSummaryDto> listInventory(
             @RequestParam(required = false) @Nullable String q,

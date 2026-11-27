@@ -58,8 +58,10 @@ public class BackupServiceImpl implements BackupService {
     private static final List<String> SNAPSHOT_TABLES = List.of(
             "tenant_settings",
             "tenant_invoice_sequences",
+            "tenant_return_sequences",
             "users",
             "terminals",
+            "customers",
             "catalog_items",
             "suppliers",
             "stock_batches",
@@ -69,15 +71,25 @@ public class BackupServiceImpl implements BackupService {
             "sales_bills",
             "sales_bill_items",
             "bill_payments",
+            "sales_returns",
+            "sales_return_items",
+            "quarantine_stock_logs",
+            "supplier_returns",
+            "supplier_return_items",
+            "customer_credit_payments",
+            "counter_shifts",
             "controlled_drug_entries",
             "audit_logs"
     );
 
     private static final List<String> SERIAL_ID_TABLES = List.of(
-            "users", "terminals", "catalog_items", "suppliers",
+            "users", "terminals", "customers", "catalog_items", "suppliers",
             "stock_batches", "purchase_invoices", "purchase_items",
             "stock_adjustments", "sales_bills", "sales_bill_items",
-            "bill_payments", "controlled_drug_entries", "audit_logs"
+            "bill_payments", "sales_returns", "sales_return_items",
+            "quarantine_stock_logs", "supplier_returns", "supplier_return_items",
+            "customer_credit_payments", "counter_shifts",
+            "controlled_drug_entries", "audit_logs"
     );
 
     private final BackupHistoryRepository backupHistoryRepository;

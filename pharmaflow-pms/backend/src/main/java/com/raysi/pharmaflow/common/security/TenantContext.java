@@ -14,6 +14,7 @@ public final class TenantContext {
     public static final String DEFAULT_TENANT_SLUG = "kenish-medico";
 
     private static final ThreadLocal<@Nullable TenantScope> CURRENT = new ThreadLocal<>();
+    private static final ThreadLocal<@Nullable Long> CURRENT_TERMINAL_ID = new ThreadLocal<>();
 
     private TenantContext() {}
 
@@ -23,8 +24,21 @@ public final class TenantContext {
         CURRENT.set(new TenantScope(tenantId, tenantSlug));
     }
 
+    public static void setTerminalId(@Nullable Long terminalId) {
+        if (terminalId == null) {
+            CURRENT_TERMINAL_ID.remove();
+        } else {
+            CURRENT_TERMINAL_ID.set(terminalId);
+        }
+    }
+
+    public static @Nullable Long currentTerminalId() {
+        return CURRENT_TERMINAL_ID.get();
+    }
+
     public static void clear() {
         CURRENT.remove();
+        CURRENT_TERMINAL_ID.remove();
     }
 
     public static @Nullable TenantScope get() {

@@ -1,14 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Save, Trash2, Truck, UserPlus, X } from 'lucide-react';
+import { Plus, Printer, RotateCcw, Save, Trash2, Truck, UserPlus, X } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
 import {
+  InventoryItemSummaryDto,
   MedicineItemDto,
   PurchaseInvoiceDto,
+  QuarantineStockLogDto,
   StoreSettingsDto,
   SupplierDto,
+  SupplierReturnDto,
   UserRole,
 } from '../types';
+import { SupplierDebitNoteModal } from './SupplierDebitNoteModal';
 import { formatMoney, round2 } from '../utils/formatters';
 
 interface PurchaseRowDraft {
@@ -20,6 +24,18 @@ interface PurchaseRowDraft {
   freePacksQuantity: number;
   purchaseRatePerPack: string;
   mrpPerPack: string;
+}
+
+interface SupplierReturnLineDraft {
+  rowId: string;
+  label: string;
+  batchId: number;
+  quarantineLogId: number | null;
+  baseUnitsReturned: number;
+  maxUnits: number;
+  purchaseRatePerPack: number;
+  unitsPerPack: number;
+  reason: string;
 }
 
 interface PurchaseEntryViewProps {
@@ -46,15 +62,29 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const currency = storeSettings.currencySymbol || '$';
   const canWrite = userRole === 'ADMIN' || userRole === 'PHARMACIST';
 
+  const [tab, setTab] = useState<'receive' | 'returns'>('receive');
+
   const [suppliers, setSuppliers] = useState<SupplierDto[]>([]);
   const [catalog, setCatalog] = useState<MedicineItemDto[]>([]);
   const [recentInvoices, setRecentInvoices] = useState<PurchaseInvoiceDto[]>([]);
+  const [quarantineLogs, setQuarantineLogs] = useState<QuarantineStockLogDto[]>([]);
+  const [inventorySummary, setInventorySummary] = useState<InventoryItemSummaryDto[]>([]);
+  const [supplierReturns, setSupplierReturns] = useState<SupplierReturnDto[]>([]);
+  const [previewDebitNote, setPreviewDebitNote] = useState<SupplierReturnDto | null>(null);
 
   const [supplierId, setSupplierId] = useState<number | ''>('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<PurchaseRowDraft[]>(() => [createEmptyRow()]);
+
+  // Supplier Return (PRN) form state
+  const [prnSupplierId, setPrnSupplierId] = useState<number | ''>('');
+  const [prnDate, setPrnDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [prnNotes, setPrnNotes] = useState('');
+  const [prnLines, setPrnLines] = useState<SupplierReturnLineDraft[]>([]);
+  const [pickerItemId, setPickerItemId] = useState<number | ''>('');
+  const [pickerBatchId, setPickerBatchId] = useState<number | ''>('');
 
   const [showSupplierModal, setShowSupplierModal] = useState(false);
   const [newSupplierName, setNewSupplierName] = useState('');
@@ -67,16 +97,25 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
 
   const loadData = useCallback(async () => {
     try {
-      const [supList, medList, invList] = await Promise.all([
+      const [supList, medList, invList, qList, stockList, srList] = await Promise.all([
         pharmaApi.listSuppliers(),
         pharmaApi.searchCatalog(),
         pharmaApi.listPurchases(),
+        pharmaApi.listQuarantine('PENDING_SUPPLIER_RETURN'),
+        pharmaApi.listInventory(),
+        pharmaApi.listSupplierReturns(),
       ]);
       setSuppliers(supList);
       setCatalog(medList);
       setRecentInvoices(invList);
+      setQuarantineLogs(qList);
+      setInventorySummary(stockList);
+      setSupplierReturns(srList);
       if (supList.length > 0 && supplierId === '') {
         setSupplierId(supList[0].id);
+      }
+      if (supList.length > 0 && prnSupplierId === '') {
+        setPrnSupplierId(supList[0].id);
       }
     } catch (err) {
       setFeedback({
@@ -84,7 +123,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         text: err instanceof ApiError ? err.message : 'Failed to load purchase data',
       });
     }
-  }, [supplierId]);
+  }, [supplierId, prnSupplierId]);
 
   useEffect(() => {
     void loadData();
@@ -192,11 +231,120 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
     }
   };
 
+  const addQuarantineLine = (q: QuarantineStockLogDto) => {
+    if (prnLines.some((l) => l.quarantineLogId === q.id)) return;
+    setPrnLines((prev) => [
+      ...prev,
+      {
+        rowId: `prn-q-${q.id}`,
+        label: `${q.brandName} · Batch ${q.batchNumber} (Quarantine ${q.sourceType})`,
+        batchId: q.batchId,
+        quarantineLogId: q.id,
+        baseUnitsReturned: q.baseUnits,
+        maxUnits: q.baseUnits,
+        purchaseRatePerPack: q.purchaseRatePerPack,
+        unitsPerPack: q.unitsPerPack,
+        reason: q.reason || 'Quarantine return to supplier',
+      },
+    ]);
+  };
+
+  const addBatchReturnLine = () => {
+    const summary = inventorySummary.find((s) => s.item.id === Number(pickerItemId));
+    const batch = summary?.batches.find((b) => b.id === Number(pickerBatchId));
+    if (!summary || !batch || batch.baseUnitsAvailable <= 0) return;
+    if (prnLines.some((l) => l.quarantineLogId === null && l.batchId === batch.id)) return;
+    setPrnLines((prev) => [
+      ...prev,
+      {
+        rowId: `prn-b-${batch.id}`,
+        label: `${summary.item.brandName} · Batch ${batch.batchNumber} (${batch.expiryStatus})`,
+        batchId: batch.id,
+        quarantineLogId: null,
+        baseUnitsReturned: batch.baseUnitsAvailable,
+        maxUnits: batch.baseUnitsAvailable,
+        purchaseRatePerPack: batch.purchaseRatePerPack,
+        unitsPerPack: batch.unitsPerPackSnapshot,
+        reason:
+          batch.expiryStatus === 'EXPIRED'
+            ? `Expired batch (${batch.expiryDate})`
+            : 'Supplier return debit note',
+      },
+    ]);
+  };
+
+  const handleCreateSupplierReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canWrite || prnSupplierId === '' || prnLines.length === 0) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const created = await pharmaApi.createSupplierReturn({
+        supplierId: Number(prnSupplierId),
+        returnDate: prnDate,
+        notes: prnNotes.trim(),
+        items: prnLines.map((l) => ({
+          batchId: l.batchId,
+          quarantineLogId: l.quarantineLogId,
+          baseUnitsReturned: l.baseUnitsReturned,
+          reason: l.reason,
+        })),
+      });
+      setPrnLines([]);
+      setPrnNotes('');
+      setPreviewDebitNote(created);
+      setFeedback({
+        kind: 'success',
+        text: `Issued Supplier Debit Note ${created.debitNoteNumber} (${formatMoney(created.totalAmount, currency)}).`,
+      });
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to issue supplier debit note',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const selectedPickerSummary = inventorySummary.find((s) => s.item.id === Number(pickerItemId));
+
   return (
     <div className="max-w-[1920px] mx-auto p-3 sm:p-4 space-y-4">
+      <div className="bg-white border border-[#E2E8F0] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-medium">
+          <button
+            type="button"
+            onClick={() => setTab('receive')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded cursor-pointer ${
+              tab === 'receive' ? 'bg-[#0F766E] text-white' : 'text-[#475569] hover:bg-[#F8FAFC]'
+            }`}
+          >
+            <Truck className="w-3.5 h-3.5" />
+            <span>Receive Wholesale Purchase</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('returns')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded cursor-pointer ${
+              tab === 'returns' ? 'bg-[#0F766E] text-white' : 'text-[#475569] hover:bg-[#F8FAFC]'
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Supplier Returns & Debit Notes (PRN)</span>
+            {quarantineLogs.length > 0 && (
+              <span className="font-mono-num px-1.5 py-0.5 rounded bg-amber-100 text-[#B45309] text-[10px] font-bold">
+                {quarantineLogs.length} Quarantine
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
       {!canWrite && (
         <div className="px-3 py-2 rounded border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#B45309]">
-          Read-only preview: Login as <strong>Pharmacist</strong> or <strong>Admin</strong> to post parallel stock purchases.
+          Read-only preview: Login as <strong>Pharmacist</strong> or <strong>Admin</strong> to post wholesale purchases or supplier debit notes.
         </div>
       )}
 
@@ -215,8 +363,10 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         </div>
       )}
 
-      {/* Parallel Purchase Invoice Entry Form */}
-      <form onSubmit={handleSavePurchase} className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+      {tab === 'receive' ? (
+        <>
+          {/* Parallel Purchase Invoice Entry Form */}
+          <form onSubmit={handleSavePurchase} className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
         <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Truck className="w-4 h-4 text-[#0F766E]" />
@@ -515,6 +665,342 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
           </table>
         </div>
       </div>
+        </>
+      ) : (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Left: Quarantine Pool + Expired/Shelf Batch Picker */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-[#E2E8F0] bg-[#FFFBEB] flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-semibold text-[#B45309] uppercase">
+                      Quarantine Stock Pending Supplier Return ({quarantineLogs.length})
+                    </h3>
+                    <p className="text-[11px] text-[#78350F]">
+                      Returned damaged/expired units isolated from resellable shelf FEFO stock
+                    </p>
+                  </div>
+                </div>
+                {quarantineLogs.length === 0 ? (
+                  <div className="p-4 text-xs text-[#64748B]">
+                    No pending quarantine stock. Damaged or expired sales returns appear here automatically.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#F1F5F9] max-h-[280px] overflow-y-auto">
+                    {quarantineLogs.map((q) => {
+                      const alreadyAdded = prnLines.some((l) => l.quarantineLogId === q.id);
+                      return (
+                        <div key={q.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#0F172A] truncate">
+                              {q.brandName}{' '}
+                              <span className="font-mono-num text-[11px] text-[#64748B]">· {q.batchNumber}</span>
+                            </div>
+                            <div className="text-[11px] text-[#64748B] truncate">
+                              {q.unitsDisplay} ({q.baseUnits} units) · Exp {q.expiryDate} · {q.sourceType}
+                            </div>
+                            <div className="text-[10px] text-[#94A3B8] truncate">{q.reason}</div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!canWrite || alreadyAdded}
+                            onClick={() => addQuarantineLine(q)}
+                            className="shrink-0 px-2.5 py-1 rounded border border-[#0F766E] text-[#0F766E] hover:bg-[#F0FDFA] disabled:opacity-40 text-[11px] font-medium cursor-pointer"
+                          >
+                            {alreadyAdded ? 'Added' : '+ Add PRN'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-[#0F172A] uppercase">
+                    Add Expired or Shelf Batch Directly
+                  </h3>
+                  <p className="text-[11px] text-[#64748B]">
+                    Pull slow-moving or expired shelf stock directly onto a supplier debit note.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <select
+                    value={pickerItemId}
+                    onChange={(e) => {
+                      const val = e.target.value ? Number(e.target.value) : '';
+                      setPickerItemId(val);
+                      setPickerBatchId('');
+                    }}
+                    className="h-9 px-2.5 rounded border border-[#CBD5E1] bg-white text-xs"
+                  >
+                    <option value="">Select medicine...</option>
+                    {inventorySummary
+                      .filter((s) => s.batches.some((b) => b.baseUnitsAvailable > 0))
+                      .map((s) => (
+                        <option key={s.item.id} value={s.item.id}>
+                          {s.item.brandName} ({s.formattedAvailable})
+                        </option>
+                      ))}
+                  </select>
+                  <select
+                    value={pickerBatchId}
+                    disabled={!selectedPickerSummary}
+                    onChange={(e) => setPickerBatchId(e.target.value ? Number(e.target.value) : '')}
+                    className="h-9 px-2.5 rounded border border-[#CBD5E1] bg-white text-xs disabled:opacity-50"
+                  >
+                    <option value="">Select batch...</option>
+                    {(selectedPickerSummary?.batches ?? [])
+                      .filter((b) => b.baseUnitsAvailable > 0)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.batchNumber} · {b.formattedRemaining} · {b.expiryStatus} ({b.expiryDate})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={!canWrite || pickerItemId === '' || pickerBatchId === ''}
+                  onClick={addBatchReturnLine}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#F1F5F9] disabled:opacity-40 text-xs font-medium text-[#0F172A] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Shelf Batch to Debit Note</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Right: Draft Debit Note Form */}
+            <form
+              onSubmit={handleCreateSupplierReturn}
+              className="lg:col-span-7 bg-white border border-[#E2E8F0] rounded-lg overflow-hidden"
+            >
+              <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-[#0F766E]" />
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#0F172A]">
+                      Issue Supplier Return & Debit Note (PRN)
+                    </h2>
+                    <p className="text-[11px] text-[#64748B]">
+                      Generates sequential PRN debit note and settles selected quarantine or shelf stock
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <label className="space-y-1">
+                    <span className="font-medium text-[#475569]">Wholesale Supplier</span>
+                    <select
+                      value={prnSupplierId}
+                      onChange={(e) => setPrnSupplierId(e.target.value ? Number(e.target.value) : '')}
+                      className="w-full h-9 px-2.5 rounded border border-[#CBD5E1] bg-white"
+                      required
+                    >
+                      <option value="">Select supplier...</option>
+                      {suppliers.map((sup) => (
+                        <option key={sup.id} value={sup.id}>
+                          {sup.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-medium text-[#475569]">Return Date</span>
+                    <input
+                      type="date"
+                      value={prnDate}
+                      onChange={(e) => setPrnDate(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded border border-[#CBD5E1] bg-white font-mono-num"
+                      required
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-medium text-[#475569]">Debit Note Remarks</span>
+                    <input
+                      type="text"
+                      value={prnNotes}
+                      onChange={(e) => setPrnNotes(e.target.value)}
+                      placeholder="Expiry / Transit damage claim"
+                      className="w-full h-9 px-2.5 rounded border border-[#CBD5E1] bg-white"
+                    />
+                  </label>
+                </div>
+
+                <div className="border border-[#E2E8F0] rounded overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[10px] uppercase text-[#64748B]">
+                        <th className="py-2 px-3">Item & Batch</th>
+                        <th className="py-2 px-2">Reason</th>
+                        <th className="py-2 px-2 text-right">Base Units</th>
+                        <th className="py-2 px-2 text-right">Est. Debit</th>
+                        <th className="py-2 px-2 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9]">
+                      {prnLines.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-6 text-center text-[#64748B]">
+                            Add items from Quarantine Stock or the Shelf Batch picker on the left.
+                          </td>
+                        </tr>
+                      ) : (
+                        prnLines.map((line) => {
+                          const estDebit = round2(
+                            (line.purchaseRatePerPack / Math.max(1, line.unitsPerPack)) * line.baseUnitsReturned
+                          );
+                          return (
+                            <tr key={line.rowId}>
+                              <td className="py-2 px-3 font-medium text-[#0F172A]">
+                                <div>{line.label}</div>
+                                <div className="text-[10px] text-[#64748B] font-mono-num">
+                                  Max: {line.maxUnits} units · Rate {formatMoney(line.purchaseRatePerPack, currency)}/pack
+                                </div>
+                              </td>
+                              <td className="py-2 px-2">
+                                <input
+                                  type="text"
+                                  value={line.reason}
+                                  onChange={(e) =>
+                                    setPrnLines((prev) =>
+                                      prev.map((l) => (l.rowId === line.rowId ? { ...l, reason: e.target.value } : l))
+                                    )
+                                  }
+                                  className="w-full h-8 px-2 rounded border border-[#CBD5E1] text-xs"
+                                />
+                              </td>
+                              <td className="py-2 px-2 text-right">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={line.maxUnits}
+                                  value={line.baseUnitsReturned}
+                                  disabled={line.quarantineLogId !== null}
+                                  onChange={(e) => {
+                                    const next = Math.max(
+                                      1,
+                                      Math.min(line.maxUnits, Number.parseInt(e.target.value, 10) || 1)
+                                    );
+                                    setPrnLines((prev) =>
+                                      prev.map((l) =>
+                                        l.rowId === line.rowId ? { ...l, baseUnitsReturned: next } : l
+                                      )
+                                    );
+                                  }}
+                                  className="w-20 h-8 px-2 rounded border border-[#CBD5E1] text-right font-mono-num disabled:bg-[#F8FAFC]"
+                                />
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono-num font-semibold text-[#0F766E]">
+                                {formatMoney(estDebit, currency)}
+                              </td>
+                              <td className="py-2 px-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setPrnLines((prev) => prev.filter((l) => l.rowId !== line.rowId))}
+                                  className="p-1 rounded text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-[#E2E8F0]">
+                  <div className="text-xs text-[#64748B]">
+                    Selected lines: <span className="font-mono-num font-semibold text-[#0F172A]">{prnLines.length}</span>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={!canWrite || submitting || prnLines.length === 0 || prnSupplierId === ''}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-45 text-white text-xs font-medium cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{submitting ? 'Issuing Debit Note...' : 'Issue Supplier Debit Note'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          {/* Supplier Return Debit Notes History */}
+          <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+              <h3 className="text-xs font-semibold text-[#0F172A] uppercase">
+                Issued Supplier Return Debit Notes ({supplierReturns.length})
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#E2E8F0] text-[10px] uppercase text-[#64748B] bg-[#F8FAFC]">
+                    <th className="py-2 px-3">Debit Note #</th>
+                    <th className="py-2 px-3">Date</th>
+                    <th className="py-2 px-3">Supplier</th>
+                    <th className="py-2 px-3">Counter · User</th>
+                    <th className="py-2 px-3 text-right">Lines</th>
+                    <th className="py-2 px-3 text-right">Total Debit</th>
+                    <th className="py-2 px-3 text-right">Print</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F5F9]">
+                  {supplierReturns.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-[#64748B]">
+                        No supplier return debit notes issued yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    supplierReturns.map((sr) => (
+                      <tr key={sr.id} className="hover:bg-[#F8FAFC]">
+                        <td className="py-2 px-3 font-mono-num font-semibold text-[#B45309]">
+                          {sr.debitNoteNumber}
+                        </td>
+                        <td className="py-2 px-3 font-mono-num">{sr.returnDate}</td>
+                        <td className="py-2 px-3 font-medium">{sr.supplierName}</td>
+                        <td className="py-2 px-3 text-[#64748B]">
+                          {sr.terminalDisplayName || sr.terminalCode} · {sr.createdBy}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono-num">{sr.items.length}</td>
+                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-[#0F766E]">
+                          {formatMoney(sr.totalAmount, currency)}
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDebitNote(sr)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Debit Note</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {previewDebitNote && (
+        <SupplierDebitNoteModal
+          supplierReturn={previewDebitNote}
+          onClose={() => setPreviewDebitNote(null)}
+        />
+      )}
 
       {/* Quick Create Supplier Modal */}
       {showSupplierModal && (

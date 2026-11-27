@@ -22,6 +22,13 @@ public record AuditLogEvent(
         PURCHASE_ADDED,
         SETTINGS_UPDATED,
         BACKUP_CREATED,
-        BACKUP_RESTORED
+        BACKUP_RESTORED,
+        TERMINAL_UPDATED,
+        SALES_RETURN,
+        QUARANTINE_LOGGED,
+        SUPPLIER_RETURN,
+        CUSTOMER_CREDIT_REPAYMENT,
+        SHIFT_OPENED,
+        SHIFT_CLOSED
     }
 }

@@ -1,5 +1,6 @@
 import { apiClient } from '../platform/apiClient';
 import {
+  ActiveShiftStatusDto,
   AdjustmentType,
   AuditActionType,
   AuditLogDto,
@@ -9,11 +10,16 @@ import {
   CalendarMode,
   ControlledDrugEntryDto,
   ControlledPatientDetails,
+  CounterShiftDto,
+  CustomerCreditPaymentDto,
+  CustomerDto,
+  CustomerLedgerDto,
   DosageForm,
   DrugSchedule,
   HealthResponse,
   HeldBillSummaryDto,
   InventoryItemSummaryDto,
+  LastCustomerRxDto,
   LoginResponse,
   MedicineItemDto,
   PaperSize,
@@ -22,14 +28,20 @@ import {
   PosSearchItemDto,
   PublicStoreProfileDto,
   PurchaseInvoiceDto,
+  QuarantineStockLogDto,
+  RefundMode,
   RegisterPharmacyRequest,
   RestoreResultDto,
+  ReturnReason,
   SalesBillDto,
+  SalesReturnDto,
   SellUnitMode,
   StockAdjustmentDto,
+  StockDisposition,
   StockFilter,
   StoreSettingsDto,
   SupplierDto,
+  SupplierReturnDto,
   TerminalDto,
   TerminalType,
   UpsertMedicineRequest,
@@ -86,6 +98,20 @@ export const pharmaApi = {
       `/api/v1/inventory/pos-search${q ? `?q=${encodeURIComponent(q)}` : ''}`
     ),
 
+  findGenericSubstitutes: (itemId: number) =>
+    apiClient.get<PosSearchItemDto[]>(`/api/v1/inventory/substitutes?itemId=${itemId}`),
+
+  listQuarantine: (status?: string) =>
+    apiClient.get<QuarantineStockLogDto[]>(
+      `/api/v1/inventory/quarantine${status ? `?status=${encodeURIComponent(status)}` : ''}`
+    ),
+  recordQuarantine: (payload: {
+    batchId: number;
+    sourceType: 'SHELF_DAMAGE' | 'EXPIRED';
+    baseUnits: number;
+    reason: string;
+  }) => apiClient.post<QuarantineStockLogDto>('/api/v1/inventory/quarantine', payload),
+
   listInventory: (q?: string, filter: StockFilter = 'ALL', dosageForm?: DosageForm | '') => {
     const params = new URLSearchParams();
     if (q) params.set('q', q);
@@ -129,9 +155,23 @@ export const pharmaApi = {
     }>;
   }) => apiClient.post<PurchaseInvoiceDto>('/api/v1/purchases', payload),
 
+  listSupplierReturns: () => apiClient.get<SupplierReturnDto[]>('/api/v1/purchases/returns'),
+  createSupplierReturn: (payload: {
+    supplierId: number;
+    returnDate: string;
+    notes?: string;
+    items: Array<{
+      batchId: number;
+      quarantineLogId?: number | null;
+      baseUnitsReturned: number;
+      reason?: string;
+    }>;
+  }) => apiClient.post<SupplierReturnDto>('/api/v1/purchases/returns', payload),
+
   // Billing
   finalizeBill: (payload: {
     heldBillId: number | null;
+    customerId?: number | null;
     customerName: string;
     customerPhone: string;
     billDiscountPercent: number;
@@ -153,6 +193,7 @@ export const pharmaApi = {
 
   holdBill: (payload: {
     heldBillId: number | null;
+    customerId?: number | null;
     customerName: string;
     customerPhone: string;
     billDiscountPercent: number;
@@ -232,10 +273,94 @@ export const pharmaApi = {
     currencySymbol: string;
   }) => apiClient.put<StoreSettingsDto>('/api/v1/settings', payload),
 
-  listTerminals: () => apiClient.get<TerminalDto[]>('/api/v1/terminals'),
-  createTerminal: (payload: { code: string; name: string; terminalType: TerminalType }) =>
-    apiClient.post<TerminalDto>('/api/v1/terminals', payload),
+  listTerminals: (activeOnly = false) =>
+    apiClient.get<TerminalDto[]>(`/api/v1/terminals${activeOnly ? '?activeOnly=true' : ''}`),
+  createTerminal: (payload: {
+    code?: string | null;
+    name?: string | null;
+    displayName: string;
+    terminalType: TerminalType;
+    receiptPaperSize?: PaperSize | null;
+  }) => apiClient.post<TerminalDto>('/api/v1/terminals', payload),
+  updateTerminal: (
+    id: number,
+    payload: {
+      displayName: string;
+      terminalType: TerminalType;
+      receiptPaperSize?: PaperSize | null;
+    }
+  ) => apiClient.put<TerminalDto>(`/api/v1/terminals/${id}`, payload),
+  updateTerminalStatus: (id: number, active: boolean) =>
+    apiClient.patch<TerminalDto>(`/api/v1/terminals/${id}/status`, { active }),
   toggleTerminal: (id: number) => apiClient.patch<TerminalDto>(`/api/v1/terminals/${id}/toggle`),
+
+  // Sales Returns
+  listSalesReturns: (q?: string) =>
+    apiClient.get<SalesReturnDto[]>(
+      `/api/v1/returns${q ? `?q=${encodeURIComponent(q)}` : ''}`
+    ),
+  listSalesReturnsForBill: (billId: number) =>
+    apiClient.get<SalesReturnDto[]>(`/api/v1/returns/bill/${billId}`),
+  getSalesReturn: (id: number) => apiClient.get<SalesReturnDto>(`/api/v1/returns/${id}`),
+  createSalesReturn: (payload: {
+    originalBillId?: number | null;
+    customerId?: number | null;
+    customerName?: string | null;
+    customerPhone?: string | null;
+    returnReason: ReturnReason;
+    refundMode: RefundMode;
+    supervisorPin?: string | null;
+    notes?: string | null;
+    items: Array<{
+      originalBillItemId?: number | null;
+      itemId: number;
+      batchId: number;
+      returnedBaseUnits: number;
+      stockDisposition: StockDisposition;
+    }>;
+  }) => apiClient.post<SalesReturnDto>('/api/v1/returns', payload),
+
+  // Customers & Khata
+  listCustomers: (q?: string) =>
+    apiClient.get<CustomerDto[]>(`/api/v1/customers${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  getCustomer: (id: number) => apiClient.get<CustomerDto>(`/api/v1/customers/${id}`),
+  createCustomer: (payload: {
+    name: string;
+    phone?: string;
+    address?: string;
+    creditLimit?: number;
+    chronicNotes?: string;
+  }) => apiClient.post<CustomerDto>('/api/v1/customers', payload),
+  updateCustomer: (
+    id: number,
+    payload: {
+      name: string;
+      phone?: string;
+      address?: string;
+      creditLimit?: number;
+      chronicNotes?: string;
+    }
+  ) => apiClient.put<CustomerDto>(`/api/v1/customers/${id}`, payload),
+  recordCustomerRepayment: (
+    id: number,
+    payload: {
+      amount: number;
+      paymentMode: 'CASH' | 'QR_DIGITAL' | 'CARD';
+      referenceNo?: string;
+      notes?: string;
+    }
+  ) => apiClient.post<CustomerCreditPaymentDto>(`/api/v1/customers/${id}/repayments`, payload),
+  getCustomerLedger: (id: number) => apiClient.get<CustomerLedgerDto>(`/api/v1/customers/${id}/ledger`),
+  getLastCustomerRx: (id: number) => apiClient.get<LastCustomerRxDto>(`/api/v1/customers/${id}/last-rx`),
+
+  // Shifts & Z-Report
+  getActiveShiftStatus: () => apiClient.get<ActiveShiftStatusDto>('/api/v1/shifts/active'),
+  listShifts: () => apiClient.get<CounterShiftDto[]>('/api/v1/shifts'),
+  getShift: (id: number) => apiClient.get<CounterShiftDto>(`/api/v1/shifts/${id}`),
+  openShift: (openingCashFloat: number, notes?: string) =>
+    apiClient.post<CounterShiftDto>('/api/v1/shifts/open', { openingCashFloat, notes }),
+  closeShift: (id: number, countedCash: number, notes?: string) =>
+    apiClient.post<CounterShiftDto>(`/api/v1/shifts/${id}/close`, { countedCash, notes }),
 
   listUsers: () => apiClient.get<UserAccountDto[]>('/api/v1/users'),
   createUser: (payload: {

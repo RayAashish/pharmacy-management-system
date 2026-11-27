@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -25,6 +26,29 @@ public interface SalesBillRepository extends JpaRepository<SalesBill, Long> {
     Optional<SalesBill> findByIdAndTenantId(Long id, UUID tenantId);
 
     List<SalesBill> findByTenantIdAndStatusOrderByCreatedAtDesc(UUID tenantId, BillStatus status);
+
+    List<SalesBill> findByTenantIdAndCustomerIdAndStatusOrderByFinalizedAtDesc(
+            UUID tenantId,
+            Long customerId,
+            BillStatus status
+    );
+
+    @Query("""
+            SELECT b FROM SalesBill b
+            WHERE b.tenantId = :tenantId
+              AND b.status = com.raysi.pharmaflow.billing.model.BillStatus.FINALIZED
+              AND (b.terminalId = :terminalId OR LOWER(b.terminalCode) = LOWER(:terminalCode))
+              AND COALESCE(b.finalizedAt, b.createdAt) >= :start
+              AND COALESCE(b.finalizedAt, b.createdAt) <= :end
+            ORDER BY COALESCE(b.finalizedAt, b.createdAt) ASC
+            """)
+    List<SalesBill> findFinalizedForTerminalBetween(
+            @Param("tenantId") UUID tenantId,
+            @Param("terminalId") Long terminalId,
+            @Param("terminalCode") String terminalCode,
+            @Param("start") Instant start,
+            @Param("end") Instant end
+    );
 
     @Query("""
             SELECT b FROM SalesBill b

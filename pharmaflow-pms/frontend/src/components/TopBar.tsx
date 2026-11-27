@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Activity,
+  Banknote,
   Building2,
   ClipboardList,
   LogOut,
@@ -10,11 +11,26 @@ import {
   Settings,
   ShieldCheck,
   Truck,
+  Users,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
-import { BackupOverviewDto, HealthResponse, StoreSettingsDto, TerminalDto, UserAccountDto } from '../types';
+import {
+  ActiveShiftStatusDto,
+  BackupOverviewDto,
+  HealthResponse,
+  StoreSettingsDto,
+  TerminalDto,
+  UserAccountDto,
+} from '../types';
 
-export type AppView = 'pos' | 'purchases' | 'inventory' | 'sales' | 'settings' | 'platform';
+export type AppView =
+  | 'pos'
+  | 'purchases'
+  | 'inventory'
+  | 'sales'
+  | 'customers'
+  | 'settings'
+  | 'platform';
 
 interface TopBarProps {
   activeView: AppView;
@@ -22,10 +38,12 @@ interface TopBarProps {
   user: UserAccountDto;
   terminalCode: string;
   terminals: TerminalDto[];
-  onSwitchTerminal: (code: string) => void;
+  onSwitchTerminal: (terminal: TerminalDto) => void;
   storeSettings: StoreSettingsDto;
   health: HealthResponse | null;
   backupOverview: BackupOverviewDto | null;
+  shiftStatus: ActiveShiftStatusDto | null;
+  onOpenShiftModal: () => void;
   onLogout: () => void;
 }
 
@@ -39,9 +57,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   storeSettings,
   health,
   backupOverview,
+  shiftStatus,
+  onOpenShiftModal,
   onLogout,
 }) => {
   const isSuperAdmin = user.role === 'SUPER_ADMIN';
+  const currency = storeSettings.currencySymbol || '$';
 
   const navItems: Array<{
     id: AppView;
@@ -52,9 +73,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   }> = [
     { id: 'platform', label: 'Platform SaaS', icon: <Building2 className="w-4 h-4" />, superAdminOnly: true },
     { id: 'pos', label: 'POS Billing', icon: <Receipt className="w-4 h-4" /> },
-    { id: 'purchases', label: 'Purchase Entry', icon: <Truck className="w-4 h-4" /> },
-    { id: 'inventory', label: 'Inventory & Expiry', icon: <Package className="w-4 h-4" /> },
-    { id: 'sales', label: 'Sales & Compliance', icon: <ClipboardList className="w-4 h-4" /> },
+    { id: 'purchases', label: 'Purchases & Debit', icon: <Truck className="w-4 h-4" /> },
+    { id: 'inventory', label: 'Inventory', icon: <Package className="w-4 h-4" /> },
+    { id: 'sales', label: 'Sales & Returns', icon: <ClipboardList className="w-4 h-4" /> },
+    { id: 'customers', label: 'Customers & Khata', icon: <Users className="w-4 h-4" /> },
     { id: 'settings', label: 'Store & Backups', icon: <Settings className="w-4 h-4" />, adminOnly: true },
   ];
 
@@ -79,6 +101,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         ? 'DB & Backup OK'
         : 'DB Online · Snapshot Pending';
 
+  const activeTerminals = terminals.filter((t) => t.active);
+  const openShift = shiftStatus?.hasOpenShift ? shiftStatus.activeShift : null;
+
   return (
     <header className="sticky top-0 z-30 bg-white border-b border-[#E2E8F0]">
       <div className="max-w-[1920px] mx-auto px-3 sm:px-4 h-12 flex items-center justify-between gap-2">
@@ -94,7 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <BrandLogo size={22} />
           )}
           <div className="leading-tight min-w-0">
-            <div className="text-sm font-semibold text-[#0F172A] truncate max-w-[180px] sm:max-w-[230px]">
+            <div className="text-sm font-semibold text-[#0F172A] truncate max-w-[160px] sm:max-w-[200px]">
               {isSuperAdmin ? 'PharmaFlow SaaS Console' : storeSettings.storeName}
             </div>
             <div className="hidden xl:block text-[10px] text-[#64748B] tracking-wide uppercase">
@@ -108,53 +133,55 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Center: Primary Navigation */}
         <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
           {visibleNavItems.map((item) => {
-              const active = activeView === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectView(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    active
-                      ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
-                      : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F8FAFC] border border-transparent'
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectView(item.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
+                    : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F8FAFC] border border-transparent'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </nav>
 
-        {/* Right: Health, Shortcuts, Terminal, User */}
+        {/* Right: Health, Shift, Terminal, User */}
         <div className="flex items-center gap-2 shrink-0">
-          {/* Quick Keyboard Shortcut Hint */}
-          {activeView === 'pos' && (
-            <div className="hidden 2xl:flex items-center gap-1.5 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] text-[#475569]">
-              <kbd className="font-mono-num px-1 bg-white border border-[#E2E8F0] rounded text-[10px]">/</kbd>
-              <span>Search</span>
-              <span className="text-[#CBD5E1]">·</span>
-              <kbd className="font-mono-num px-1 bg-white border border-[#E2E8F0] rounded text-[10px]">F4</kbd>
-              <span>Hold</span>
-              <span className="text-[#CBD5E1]">·</span>
-              <kbd className="font-mono-num px-1 bg-white border border-[#E2E8F0] rounded text-[10px]">F9</kbd>
-              <span>Held</span>
-              <span className="text-[#CBD5E1]">·</span>
-              <kbd className="font-mono-num px-1 bg-white border border-[#E2E8F0] rounded text-[10px]">F12</kbd>
-              <span>Print</span>
-            </div>
-          )}
-
           {/* Live Health Dot */}
           <div
             title={healthLabel}
-            className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] text-[#475569]"
+            className="hidden 2xl:inline-flex items-center gap-1.5 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] text-[#475569]"
           >
             <span className={`w-2 h-2 rounded-full ${healthDotColor}`} />
             <Activity className="w-3 h-3 text-[#64748B]" />
-            <span className="hidden lg:inline">{healthLabel}</span>
+            <span>{healthLabel}</span>
           </div>
+
+          {/* Shift / Z-Report Trigger */}
+          {!isSuperAdmin && (
+            <button
+              type="button"
+              onClick={onOpenShiftModal}
+              title="Open/Close Counter Cash Shift & Z-Report"
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                openShift
+                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                  : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+              }`}
+            >
+              <Banknote className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline font-mono-num">
+                {openShift ? `Drawer ${currency}${openShift.expectedCash.toFixed(0)}` : 'Open Shift'}
+              </span>
+            </button>
+          )}
 
           {/* Active Terminal Selector */}
           {isSuperAdmin ? (
@@ -168,17 +195,18 @@ export const TopBar: React.FC<TopBarProps> = ({
               <select
                 aria-label="Active Terminal"
                 value={terminalCode}
-                onChange={(e) => onSwitchTerminal(e.target.value)}
-                className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer"
+                onChange={(e) => {
+                  const chosen = activeTerminals.find((t) => t.code === e.target.value);
+                  if (chosen) onSwitchTerminal(chosen);
+                }}
+                className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer max-w-[140px]"
               >
-                {terminals
-                  .filter((t) => t.active)
-                  .map((t) => (
-                    <option key={t.code} value={t.code}>
-                      {t.code}
-                    </option>
-                  ))}
-                {!terminals.some((t) => t.code === terminalCode) && (
+                {activeTerminals.map((t) => (
+                  <option key={t.id} value={t.code}>
+                    {t.displayName || t.name}
+                  </option>
+                ))}
+                {!activeTerminals.some((t) => t.code === terminalCode) && (
                   <option value={terminalCode}>{terminalCode}</option>
                 )}
               </select>
@@ -188,7 +216,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {/* User Badge + Logout */}
           <div className="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
             <div className="hidden sm:flex flex-col items-end leading-none">
-              <span className="text-xs font-medium text-[#0F172A] max-w-[130px] truncate">
+              <span className="text-xs font-medium text-[#0F172A] max-w-[110px] truncate">
                 {user.username}
               </span>
               <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#0F766E]">
@@ -212,23 +240,23 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Mobile / Small-Tablet Sub-Nav */}
       <nav className="flex md:hidden items-center gap-1 px-3 py-1.5 border-t border-[#E2E8F0] bg-[#F8FAFC] overflow-x-auto">
         {visibleNavItems.map((item) => {
-            const active = activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectView(item.id)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  active
-                    ? 'bg-[#0F766E] text-white'
-                    : 'bg-white text-[#475569] border border-[#E2E8F0]'
-                }`}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+          const active = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectView(item.id)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap cursor-pointer ${
+                active
+                  ? 'bg-[#0F766E] text-white'
+                  : 'bg-white text-[#475569] border border-[#E2E8F0]'
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </nav>
     </header>
   );

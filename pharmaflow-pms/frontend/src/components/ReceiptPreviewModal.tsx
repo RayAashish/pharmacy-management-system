@@ -138,8 +138,10 @@ export const ReceiptPreviewModal: React.FC<ReceiptPreviewModalProps> = ({ bill, 
                   {bill.customerPhone ? ` (${bill.customerPhone})` : ''}
                 </div>
                 <div>
-                  <span className="text-[#475569]">Terminal / Staff: </span>
-                  <span className="font-mono-num">{bill.terminalCode} · {bill.cashierUsername}</span>
+                  <span className="text-[#475569]">Counter / Staff: </span>
+                  <span className="font-mono-num">
+                    {bill.terminalDisplayName || bill.terminalCode} · {bill.cashierUsername}
+                  </span>
                 </div>
                 {bill.controlledPatientDetails && (
                   <div className="text-[10px] text-[#334155]">

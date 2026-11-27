@@ -1,7 +1,7 @@
 export type UserRole = 'SUPER_ADMIN' | 'ADMIN' | 'PHARMACIST' | 'CASHIER';
 export type SubscriptionTier = 'TRIAL' | 'STANDARD' | 'PRO' | 'ENTERPRISE';
 export type TenantStatus = 'ACTIVE' | 'SUSPENDED';
-export type TerminalType = 'POS_COUNTER' | 'DATA_ENTRY' | 'SUPERVISOR';
+export type TerminalType = 'POS_COUNTER' | 'DATA_ENTRY' | 'SUPERVISOR' | 'HYBRID';
 export type PaperSize = '80MM' | '58MM' | 'A4';
 export type CalendarMode = 'AD_ONLY' | 'BS_AND_AD';
 export type DosageForm = 'TABLET' | 'CAPSULE' | 'SYRUP' | 'INJECTION' | 'SURGICAL' | 'OTC';
@@ -20,7 +20,26 @@ export type AuditActionType =
   | 'PURCHASE_ADDED'
   | 'SETTINGS_UPDATED'
   | 'BACKUP_CREATED'
-  | 'BACKUP_RESTORED';
+  | 'BACKUP_RESTORED'
+  | 'TERMINAL_UPDATED'
+  | 'SALES_RETURN'
+  | 'QUARANTINE_LOGGED'
+  | 'SUPPLIER_RETURN'
+  | 'CUSTOMER_CREDIT_REPAYMENT'
+  | 'SHIFT_OPENED'
+  | 'SHIFT_CLOSED';
+
+export type ReturnReason =
+  | 'WRONG_MEDICINE'
+  | 'DOCTOR_CHANGED_RX'
+  | 'EXCESS_QUANTITY'
+  | 'ADVERSE_REACTION'
+  | 'DAMAGED_DEFECTIVE'
+  | 'NEAR_EXPIRY_COMPLAINT'
+  | 'OTHER';
+
+export type RefundMode = 'CASH' | 'QR_DIGITAL' | 'CUSTOMER_CREDIT_NOTE';
+export type StockDisposition = 'RESELLABLE_TO_BATCH' | 'QUARANTINE_DAMAGED' | 'QUARANTINE_EXPIRED';
 
 export interface UserAccountDto {
   id: number;
@@ -38,8 +57,11 @@ export interface UserAccountDto {
 export interface TerminalDto {
   id: number;
   code: string;
+  terminalCode: string;
   name: string;
+  displayName: string;
   terminalType: TerminalType;
+  receiptPaperSize: PaperSize | null;
   active: boolean;
   lastSeenAt: string;
 }
@@ -273,6 +295,8 @@ export interface SalesBillItemDto {
   quantity: number;
   unitsPerPack: number;
   baseUnitsDeducted: number;
+  returnedBaseUnits: number;
+  remainingReturnableBaseUnits: number;
   unitMrpPerPack: number;
   lineGrossAmount: number;
   discountPercent: number;
@@ -294,8 +318,11 @@ export interface SalesBillDto {
   id: number;
   invoiceNumber: string | null;
   status: BillStatus;
+  terminalId: number | null;
   terminalCode: string;
+  terminalDisplayName: string;
   cashierUsername: string;
+  customerId: number | null;
   customerName: string;
   customerPhone: string;
   subtotalAmount: number;
@@ -334,7 +361,8 @@ export interface HeldBillSummaryDto {
 
 export interface ControlledDrugEntryDto {
   id: number;
-  billId: number;
+  billId: number | null;
+  returnId: number | null;
   invoiceNumber: string;
   itemId: number;
   brandName: string;
@@ -353,7 +381,7 @@ export interface ControlledDrugEntryDto {
   prescriberRegNo: string;
   dispensedBy: string;
   terminalCode: string;
-  status: 'DISPENSED' | 'VOIDED';
+  status: 'DISPENSED' | 'VOIDED' | 'RETURNED';
   dispensedAt: string;
 }
 
@@ -421,4 +449,193 @@ export interface HealthResponse {
   database: 'UP' | 'DOWN';
   virtualThread?: boolean;
   timestamp: string;
+}
+
+export interface CustomerDto {
+  id: number;
+  name: string;
+  phone: string;
+  address: string;
+  creditBalance: number;
+  creditLimit: number;
+  chronicNotes: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerCreditPaymentDto {
+  id: number;
+  customerId: number;
+  customerName: string;
+  amount: number;
+  paymentMode: 'CASH' | 'QR_DIGITAL' | 'CARD' | string;
+  referenceNo: string;
+  notes: string;
+  receivedBy: string;
+  terminalId: number | null;
+  terminalCode: string;
+  terminalDisplayName: string;
+  createdAt: string;
+}
+
+export interface SalesReturnItemDto {
+  id: number;
+  originalBillItemId: number | null;
+  itemId: number;
+  batchId: number;
+  brandName: string;
+  genericSalt: string;
+  batchNumber: string;
+  expiryDate: string | null;
+  unitsPerPack: number;
+  returnedBaseUnits: number;
+  unitsDisplay: string;
+  unitPriceAtSale: number;
+  discountReversed: number;
+  taxRatePercent: number;
+  taxRefund: number;
+  lineRefundAmount: number;
+  stockDisposition: StockDisposition;
+}
+
+export interface SalesReturnDto {
+  id: number;
+  returnNumber: string;
+  originalBillId: number | null;
+  originalInvoiceNumber: string | null;
+  terminalId: number;
+  terminalCode: string;
+  terminalDisplayName: string;
+  processedByUserId: number;
+  processedByUsername: string;
+  customerId: number | null;
+  customerName: string;
+  customerPhone: string;
+  returnReason: ReturnReason;
+  refundMode: RefundMode;
+  subtotalRefund: number;
+  discountReversed: number;
+  taxRefund: number;
+  netRefundAmount: number;
+  supervisorApprovedBy: string | null;
+  notes: string;
+  createdAt: string;
+  items: SalesReturnItemDto[];
+  storeSettings: StoreSettingsDto;
+}
+
+export interface CustomerLedgerDto {
+  customer: CustomerDto;
+  invoices: SalesBillDto[];
+  repayments: CustomerCreditPaymentDto[];
+  returns: SalesReturnDto[];
+}
+
+export interface LastRxLineDto {
+  itemId: number;
+  brandName: string;
+  genericSalt: string;
+  sellUnitMode: SellUnitMode;
+  quantity: number;
+  requestedBaseUnits: number;
+}
+
+export interface LastCustomerRxDto {
+  customerId: number;
+  customerName: string;
+  sourceInvoiceNumber: string | null;
+  sourceFinalizedAt: string | null;
+  controlledPatientDetails: ControlledPatientDetails | null;
+  lines: LastRxLineDto[];
+}
+
+export interface QuarantineStockLogDto {
+  id: number;
+  itemId: number;
+  brandName: string;
+  genericSalt: string;
+  batchId: number;
+  batchNumber: string;
+  expiryDate: string;
+  purchaseRatePerPack: number;
+  unitsPerPack: number;
+  sourceType: 'SALES_RETURN' | 'SHELF_DAMAGE' | 'EXPIRED' | string;
+  sourceRefId: number | null;
+  baseUnits: number;
+  unitsDisplay: string;
+  reason: string;
+  status: 'PENDING_SUPPLIER_RETURN' | 'RETURNED_TO_SUPPLIER' | 'DISPOSED' | string;
+  createdAt: string;
+}
+
+export interface SupplierReturnItemDto {
+  id: number;
+  quarantineLogId: number | null;
+  itemId: number;
+  itemBrandName: string;
+  genericSalt: string;
+  batchId: number;
+  batchNumber: string;
+  expiryDate: string;
+  baseUnitsReturned: number;
+  unitsDisplay: string;
+  unitsPerPack: number;
+  purchaseRatePerPack: number;
+  taxRatePercent: number;
+  lineTotal: number;
+  reason: string;
+}
+
+export interface SupplierReturnDto {
+  id: number;
+  debitNoteNumber: string;
+  supplierId: number;
+  supplierName: string;
+  supplierTaxId: string;
+  supplierPhone: string;
+  terminalId: number | null;
+  terminalCode: string;
+  terminalDisplayName: string;
+  createdBy: string;
+  returnDate: string;
+  subtotal: number;
+  taxAmount: number;
+  totalAmount: number;
+  notes: string;
+  createdAt: string;
+  items: SupplierReturnItemDto[];
+  storeSettings: StoreSettingsDto;
+}
+
+export interface CounterShiftDto {
+  id: number;
+  shiftNumber: string;
+  terminalId: number;
+  terminalCode: string;
+  terminalDisplayName: string;
+  openedByUsername: string;
+  closedByUsername: string | null;
+  status: 'OPEN' | 'CLOSED' | string;
+  openingCashFloat: number;
+  expectedCash: number;
+  countedCash: number | null;
+  cashVariance: number | null;
+  cashSalesTotal: number;
+  qrSalesTotal: number;
+  cardSalesTotal: number;
+  creditSalesTotal: number;
+  cashRefundsTotal: number;
+  creditRepaymentsCashTotal: number;
+  notes: string;
+  openedAt: string;
+  closedAt: string | null;
+  storeSettings: StoreSettingsDto;
+}
+
+export interface ActiveShiftStatusDto {
+  hasOpenShift: boolean;
+  activeShift: CounterShiftDto | null;
+  currentTerminal: TerminalDto;
+  storeSettings: StoreSettingsDto;
 }

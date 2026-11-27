@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Converter;
+import org.jspecify.annotations.Nullable;
 
 public enum PaperSize {
     MM_80("80MM"),
@@ -41,6 +42,19 @@ public enum PaperSize {
         @Override
         public PaperSize convertToEntityAttribute(String dbData) {
             return dbData == null ? MM_80 : fromCode(dbData);
+        }
+    }
+
+    @Converter
+    public static class NullableJpaConverter implements AttributeConverter<@Nullable PaperSize, @Nullable String> {
+        @Override
+        public @Nullable String convertToDatabaseColumn(@Nullable PaperSize attribute) {
+            return attribute == null ? null : attribute.code;
+        }
+
+        @Override
+        public @Nullable PaperSize convertToEntityAttribute(@Nullable String dbData) {
+            return dbData == null || dbData.isBlank() ? null : fromCode(dbData);
         }
     }
 }

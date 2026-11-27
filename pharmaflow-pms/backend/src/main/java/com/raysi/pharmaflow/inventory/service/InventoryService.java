@@ -13,6 +13,8 @@ public interface InventoryService {
 
     List<InventoryDtos.PosSearchItemDto> searchPosCatalog(@Nullable String q);
 
+    List<InventoryDtos.PosSearchItemDto> findGenericSubstitutes(Long itemId);
+
     List<InventoryDtos.InventoryItemSummaryDto> listInventory(
             @Nullable String q,
             @Nullable StockFilter filter,
@@ -34,6 +36,27 @@ public interface InventoryService {
     List<InventoryDtos.AllocatedBatchSlice> allocateForSale(List<InventoryDtos.BatchAllocationRequest> requests);
 
     void restoreStockForVoid(List<InventoryDtos.BatchRestoreRequest> restores);
+
+    InventoryDtos.StockBatchSnapshotDto restoreBatchForResellableReturn(Long batchId, long baseUnitsToRestore);
+
+    InventoryDtos.StockBatchSnapshotDto getBatchSnapshotForReturn(Long itemId, Long batchId);
+
+    List<InventoryDtos.QuarantineStockLogDto> listQuarantineLogs(@Nullable String status);
+
+    InventoryDtos.QuarantineStockLogDto recordManualQuarantine(InventoryDtos.CreateQuarantineRequest request);
+
+    InventoryDtos.QuarantineStockLogDto recordSalesReturnQuarantine(
+            Long itemId,
+            Long batchId,
+            @Nullable Long salesReturnId,
+            long baseUnits,
+            String sourceType,
+            String reason
+    );
+
+    List<InventoryDtos.SupplierReturnDto> listSupplierReturns();
+
+    InventoryDtos.SupplierReturnDto createSupplierReturn(InventoryDtos.CreateSupplierReturnRequest request);
 
     static String formatStockDisplay(long baseUnits, int unitsPerPack, DosageForm dosageForm, UnitType unitType) {
         String packSingular = switch (unitType) {

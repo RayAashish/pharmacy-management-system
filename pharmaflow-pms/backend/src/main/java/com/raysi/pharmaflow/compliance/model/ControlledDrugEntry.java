@@ -28,8 +28,11 @@ public class ControlledDrugEntry {
     @Column(name = "tenant_id", nullable = false)
     private @Nullable UUID tenantId;
 
-    @Column(name = "bill_id", nullable = false)
-    private Long billId = 0L;
+    @Column(name = "bill_id")
+    private @Nullable Long billId;
+
+    @Column(name = "return_id")
+    private @Nullable Long returnId;
 
     @Column(name = "invoice_number", nullable = false, length = 48)
     private String invoiceNumber = "";
@@ -97,8 +100,10 @@ public class ControlledDrugEntry {
     public @Nullable Long getId() { return id; }
     public @Nullable UUID getTenantId() { return tenantId; }
     public void setTenantId(@Nullable UUID tenantId) { this.tenantId = tenantId; }
-    public Long getBillId() { return billId; }
-    public void setBillId(Long billId) { this.billId = billId; }
+    public @Nullable Long getBillId() { return billId; }
+    public void setBillId(@Nullable Long billId) { this.billId = billId; }
+    public @Nullable Long getReturnId() { return returnId; }
+    public void setReturnId(@Nullable Long returnId) { this.returnId = returnId; }
     public String getInvoiceNumber() { return invoiceNumber; }
     public void setInvoiceNumber(String invoiceNumber) { this.invoiceNumber = invoiceNumber; }
     public Long getItemId() { return itemId; }

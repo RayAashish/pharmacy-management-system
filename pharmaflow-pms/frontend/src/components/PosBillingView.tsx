@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -10,12 +11,14 @@ import {
   Search,
   ShieldAlert,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { pharmaApi } from '../services/pharmaApi';
 import { ApiError } from '../platform/apiClient';
 import {
   ControlledPatientDetails,
+  CustomerDto,
   HeldBillSummaryDto,
   PaymentMode,
   PosSearchItemDto,
@@ -47,20 +50,37 @@ interface PaymentRow {
 
 interface PosBillingViewProps {
   storeSettings: StoreSettingsDto;
+  pendingRefillCustomerId?: number | null;
+  onClearPendingRefill?: () => void;
+  onSaleCompleted?: () => void;
 }
 
 let lineCounter = 1;
 const nextLineId = () => `line-${lineCounter++}`;
 
-export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings }) => {
+export const PosBillingView: React.FC<PosBillingViewProps> = ({
+  storeSettings,
+  pendingRefillCustomerId,
+  onClearPendingRefill,
+  onSaleCompleted,
+}) => {
   const currency = storeSettings.currencySymbol || '$';
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [catalog, setCatalog] = useState<PosSearchItemDto[]>([]);
+  const [customers, setCustomers] = useState<CustomerDto[]>([]);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedIdx, setHighlightedIdx] = useState(0);
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
+
+  const [subModalSource, setSubModalSource] = useState<{
+    item: PosSearchItemDto['item'];
+    replaceLineId?: string;
+  } | null>(null);
+  const [substitutes, setSubstitutes] = useState<PosSearchItemDto[]>([]);
+  const [loadingSubs, setLoadingSubs] = useState(false);
 
   const [cart, setCart] = useState<CartLine[]>([]);
   const [activeHeldBillId, setActiveHeldBillId] = useState<number | null>(null);
@@ -87,12 +107,14 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
   const loadPosData = useCallback(async () => {
     setLoadingCatalog(true);
     try {
-      const [items, held] = await Promise.all([
+      const [items, held, custs] = await Promise.all([
         pharmaApi.searchPosItems(),
         pharmaApi.listHeldBills(),
+        pharmaApi.listCustomers().catch(() => []),
       ]);
       setCatalog(items);
       setHeldBills(held);
+      setCustomers(custs);
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -102,6 +124,99 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
       setLoadingCatalog(false);
     }
   }, []);
+
+  const selectedCustomer = useMemo(
+    () => customers.find((c) => c.id === selectedCustomerId) ?? null,
+    [customers, selectedCustomerId]
+  );
+
+  const handleOpenSubstitutes = async (
+    item: PosSearchItemDto['item'],
+    replaceLineId?: string
+  ) => {
+    setSubModalSource({ item, replaceLineId });
+    setLoadingSubs(true);
+    setSubstitutes([]);
+    try {
+      const list = await pharmaApi.findGenericSubstitutes(item.id);
+      setSubstitutes(list);
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to query generic salt substitutes',
+      });
+    } finally {
+      setLoadingSubs(false);
+    }
+  };
+
+  const handleRefillCustomerRx = useCallback(
+    async (custId: number) => {
+      try {
+        const [rx, latestCatalog, custList] = await Promise.all([
+          pharmaApi.getLastCustomerRx(custId),
+          catalog.length > 0 ? Promise.resolve(catalog) : pharmaApi.searchPosItems(),
+          customers.length > 0 ? Promise.resolve(customers) : pharmaApi.listCustomers(),
+        ]);
+        const cust = custList.find((c) => c.id === custId);
+        if (cust) {
+          setSelectedCustomerId(cust.id);
+          setCustomerName(cust.name);
+          setCustomerPhone(cust.phone);
+        }
+        if (rx.lines.length === 0) {
+          setFeedback({
+            kind: 'error',
+            text: `No finalized prescription history found for ${rx.customerName}.`,
+          });
+          return;
+        }
+        const newLines: CartLine[] = [];
+        const unavailable: string[] = [];
+        for (const line of rx.lines) {
+          const posItem = latestCatalog.find((c) => c.item.id === line.itemId);
+          if (posItem && posItem.totalAvailableBaseUnits > 0) {
+            newLines.push({
+              lineId: nextLineId(),
+              posItem,
+              requestedBatchId: null,
+              sellUnitMode: line.sellUnitMode,
+              quantity: line.quantity,
+              discountPercent: 0,
+            });
+          } else {
+            unavailable.push(line.brandName);
+          }
+        }
+        if (newLines.length > 0) {
+          setCart(newLines);
+        }
+        if (rx.controlledPatientDetails) {
+          setControlledDetails(rx.controlledPatientDetails);
+        }
+        setFeedback({
+          kind: newLines.length > 0 ? 'success' : 'error',
+          text:
+            unavailable.length > 0
+              ? `Loaded refill from ${rx.sourceInvoiceNumber} (${newLines.length} item(s); out of stock: ${unavailable.join(', ')}).`
+              : `Loaded ${newLines.length} chronic Rx items from ${rx.sourceInvoiceNumber} for ${rx.customerName}.`,
+        });
+      } catch (err) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load previous prescription',
+        });
+      }
+    },
+    [catalog, customers]
+  );
+
+  useEffect(() => {
+    if (pendingRefillCustomerId != null && !loadingCatalog) {
+      void handleRefillCustomerRx(pendingRefillCustomerId);
+      onClearPendingRefill?.();
+    }
+  }, [pendingRefillCustomerId, loadingCatalog, handleRefillCustomerRx, onClearPendingRefill]);
 
   useEffect(() => {
     void loadPosData();
@@ -290,6 +405,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
   const resetCart = () => {
     setCart([]);
     setActiveHeldBillId(null);
+    setSelectedCustomerId(null);
     setCustomerName('Walk-in Customer');
     setCustomerPhone('');
     setBillDiscountPercent(0);
@@ -310,6 +426,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
     try {
       const held = await pharmaApi.holdBill({
         heldBillId: activeHeldBillId,
+        customerId: selectedCustomerId,
         customerName: customerName.trim() || 'Walk-in Customer',
         customerPhone: customerPhone.trim(),
         billDiscountPercent,
@@ -386,6 +503,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
     try {
       const finalized = await pharmaApi.finalizeBill({
         heldBillId: activeHeldBillId,
+        customerId: selectedCustomerId,
         customerName: customerName.trim() || 'Walk-in Customer',
         customerPhone: customerPhone.trim(),
         billDiscountPercent,
@@ -407,6 +525,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
       });
       resetCart();
       await loadPosData();
+      onSaleCompleted?.();
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -598,16 +717,15 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
                     const badge = formatScheduleBadge(entry.item.drugSchedule);
                     const outOfStock = entry.totalAvailableBaseUnits <= 0;
                     return (
-                      <button
+                      <div
                         key={entry.item.id}
-                        type="button"
                         onClick={() => addItemToCart(entry)}
                         onMouseEnter={() => setHighlightedIdx(idx)}
                         className={`w-full text-left px-3 py-2 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                           idx === highlightedIdx ? 'bg-[#F0FDFA]' : 'hover:bg-[#F8FAFC]'
-                        } ${outOfStock ? 'opacity-55' : ''}`}
+                        } ${outOfStock ? 'opacity-70' : ''}`}
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-semibold text-[#0F172A]">
                               {entry.item.brandName}
@@ -641,28 +759,42 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
                           </div>
                         </div>
 
-                        <div className="text-right shrink-0">
-                          <div className="font-mono-num text-sm font-semibold text-[#0F172A]">
-                            {earliest ? formatMoney(earliest.mrpPerPack, currency) : '—'}
-                            <span className="text-[10px] font-normal text-[#64748B]">
-                              /{formatUnitLabel(entry.item.unitType, entry.item.dosageForm, 'PACK', 1)}
-                            </span>
-                          </div>
-                          <div
-                            className={`font-mono-num text-[11px] font-medium ${
-                              outOfStock
-                                ? 'text-[#B91C1C]'
-                                : entry.totalAvailableBaseUnits <= entry.item.reorderLevelBaseUnits
-                                  ? 'text-[#B45309]'
-                                  : 'text-[#047857]'
-                            }`}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleOpenSubstitutes(entry.item);
+                            }}
+                            title="Find generic salt substitutes"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F0FDFA] hover:border-[#0F766E] text-[11px] font-medium text-[#0F766E] cursor-pointer"
                           >
-                            {outOfStock
-                              ? 'Out of Stock'
-                              : `${entry.formattedAvailable}${earliest ? ` · Exp ${earliest.expiryDate}` : ''}`}
+                            <ArrowLeftRight className="w-3 h-3" />
+                            <span>Substitutes</span>
+                          </button>
+                          <div className="text-right min-w-[92px]">
+                            <div className="font-mono-num text-sm font-semibold text-[#0F172A]">
+                              {earliest ? formatMoney(earliest.mrpPerPack, currency) : '—'}
+                              <span className="text-[10px] font-normal text-[#64748B]">
+                                /{formatUnitLabel(entry.item.unitType, entry.item.dosageForm, 'PACK', 1)}
+                              </span>
+                            </div>
+                            <div
+                              className={`font-mono-num text-[11px] font-medium ${
+                                outOfStock
+                                  ? 'text-[#B91C1C]'
+                                  : entry.totalAvailableBaseUnits <= entry.item.reorderLevelBaseUnits
+                                    ? 'text-[#B45309]'
+                                    : 'text-[#047857]'
+                              }`}
+                            >
+                              {outOfStock
+                                ? 'Out of Stock'
+                                : `${entry.formattedAvailable}${earliest ? ` · Exp ${earliest.expiryDate}` : ''}`}
+                            </div>
                           </div>
                         </div>
-                      </button>
+                      </div>
                     );
                   })
                 )}
@@ -747,8 +879,15 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] text-[#64748B] truncate max-w-[230px]">
-                              {item.genericSalt}
+                            <div className="text-[11px] text-[#64748B] truncate max-w-[230px] flex items-center gap-1.5">
+                              <span className="truncate">{item.genericSalt}</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenSubstitutes(item, line.lineId)}
+                                className="text-[10px] font-medium text-[#0F766E] hover:underline shrink-0 cursor-pointer"
+                              >
+                                Substitutes
+                              </button>
                             </div>
                             <div className="font-mono-num text-[10px] text-[#475569] mt-0.5">
                               Rate: {formatMoney(effectiveRate, currency)} /{' '}
@@ -973,9 +1112,64 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
 
           {/* Customer & Discount Card */}
           <div className="bg-white border border-[#E2E8F0] rounded-lg p-3.5 space-y-2.5">
-            <div className="text-xs font-semibold uppercase tracking-wider text-[#334155]">
-              Customer & Invoice Options
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold uppercase tracking-wider text-[#334155] inline-flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span>Customer & Khata Account</span>
+              </div>
+              {selectedCustomer && (
+                <button
+                  type="button"
+                  onClick={() => void handleRefillCustomerRx(selectedCustomer.id)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F0FDFA] border border-[#99F6E4] text-[11px] font-semibold text-[#0F766E] hover:bg-[#CCFBF1] cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Refill Last Rx</span>
+                </button>
+              )}
             </div>
+
+            {customers.length > 0 && (
+              <div>
+                <select
+                  aria-label="Select Registered Customer"
+                  value={selectedCustomerId ?? ''}
+                  onChange={(e) => {
+                    const id = e.target.value ? Number(e.target.value) : null;
+                    setSelectedCustomerId(id);
+                    const cust = customers.find((c) => c.id === id);
+                    if (cust) {
+                      setCustomerName(cust.name);
+                      setCustomerPhone(cust.phone);
+                    } else {
+                      setCustomerName('Walk-in Customer');
+                      setCustomerPhone('');
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded bg-[#F8FAFC] focus:outline-none focus:border-[#0F766E]"
+                >
+                  <option value="">Walk-in Customer (New / Anonymous)</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.phone ? `(${c.phone})` : ''} · Khata {formatMoney(c.creditBalance, currency)}
+                    </option>
+                  ))}
+                </select>
+                {selectedCustomer && (
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono-num">
+                    <span className={selectedCustomer.creditBalance > 0 ? 'text-[#B91C1C] font-semibold' : 'text-[#047857]'}>
+                      Bal: {formatMoney(selectedCustomer.creditBalance, currency)} / Lim {formatMoney(selectedCustomer.creditLimit, currency)}
+                    </span>
+                    {selectedCustomer.chronicNotes && (
+                      <span className="font-sans text-[#0F766E] truncate max-w-[180px]" title={selectedCustomer.chronicNotes}>
+                        {selectedCustomer.chronicNotes}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] text-[#64748B] mb-0.5">Customer / Patient</label>
@@ -1268,6 +1462,78 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({ storeSettings })
           }}
           onCancel={() => setShowControlledModal(false)}
         />
+      )}
+
+      {/* Generic Salt Substitutes Modal */}
+      {subModalSource && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F172A]">
+                  Generic Salt Substitutes · {subModalSource.item.brandName}
+                </h3>
+                <p className="text-[11px] text-[#0F766E] font-medium">
+                  Salt: {subModalSource.item.genericSalt}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubModalSource(null)}
+                className="p-1 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-[#E2E8F0] max-h-[360px] overflow-y-auto text-xs">
+              {loadingSubs ? (
+                <div className="p-6 text-center text-[#64748B]">Searching in-stock alternatives...</div>
+              ) : substitutes.length === 0 ? (
+                <div className="p-6 text-center text-[#64748B]">
+                  No other in-stock medicines share exact generic salt "{subModalSource.item.genericSalt}".
+                </div>
+              ) : (
+                substitutes.map((alt) => {
+                  const earliest = alt.validBatches[0];
+                  return (
+                    <div key={alt.item.id} className="p-3 flex items-center justify-between gap-3 hover:bg-[#F8FAFC]">
+                      <div>
+                        <div className="font-semibold text-[#0F172A]">
+                          {alt.item.brandName}{' '}
+                          <span className="font-normal text-[#64748B]">by {alt.item.manufacturer}</span>
+                        </div>
+                        <div className="font-mono-num text-[11px] text-[#475569] mt-0.5">
+                          Stock: <span className="text-[#047857] font-semibold">{alt.formattedAvailable}</span> · Nearest Exp:{' '}
+                          {earliest?.expiryDate ?? '—'} · MRP {earliest ? formatMoney(earliest.mrpPerPack, currency) : '—'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (subModalSource.replaceLineId) {
+                            setCart((prev) =>
+                              prev.map((c) =>
+                                c.lineId === subModalSource.replaceLineId
+                                  ? { ...c, posItem: alt, requestedBatchId: null }
+                                  : c
+                              )
+                            );
+                          } else {
+                            addItemToCart(alt);
+                          }
+                          setSubModalSource(null);
+                        }}
+                        className="px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-medium shrink-0 cursor-pointer"
+                      >
+                        {subModalSource.replaceLineId ? 'Swap Brand' : 'Add to Cart'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Printable 80MM / 58MM / A4 Receipt Modal */}

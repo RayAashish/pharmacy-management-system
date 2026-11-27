@@ -49,9 +49,15 @@ export class HttpApiClient implements ApiClient {
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
-    const terminal = this.storage.getItem(STORAGE_KEYS.TERMINAL_CODE);
+    const terminal =
+      this.storage.getSessionItem(STORAGE_KEYS.TERMINAL_CODE) ??
+      this.storage.getItem(STORAGE_KEYS.TERMINAL_CODE);
     if (terminal) {
       headers['X-Terminal-Code'] = terminal;
+    }
+    const terminalId = this.storage.getSessionItem(STORAGE_KEYS.TERMINAL_ID);
+    if (terminalId) {
+      headers['X-Terminal-Id'] = terminalId;
     }
     return headers;
   }

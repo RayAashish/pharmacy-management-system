@@ -41,11 +41,20 @@ public class SalesBill {
     @Column(name = "status", nullable = false, length = 20)
     private BillStatus status = BillStatus.HELD;
 
+    @Column(name = "terminal_id")
+    private @Nullable Long terminalId;
+
     @Column(name = "terminal_code", nullable = false, length = 40)
     private String terminalCode = "";
 
+    @Column(name = "terminal_display_name", nullable = false, length = 100)
+    private String terminalDisplayName = "";
+
     @Column(name = "cashier_username", nullable = false, length = 64)
     private String cashierUsername = "";
+
+    @Column(name = "customer_id")
+    private @Nullable Long customerId;
 
     @Column(name = "customer_name", nullable = false, length = 160)
     private String customerName = "Walk-in Customer";
@@ -137,10 +146,16 @@ public class SalesBill {
     public void setInvoiceNumber(@Nullable String invoiceNumber) { this.invoiceNumber = invoiceNumber; }
     public BillStatus getStatus() { return status; }
     public void setStatus(BillStatus status) { this.status = status; }
+    public @Nullable Long getTerminalId() { return terminalId; }
+    public void setTerminalId(@Nullable Long terminalId) { this.terminalId = terminalId; }
     public String getTerminalCode() { return terminalCode; }
     public void setTerminalCode(String terminalCode) { this.terminalCode = terminalCode; }
+    public String getTerminalDisplayName() { return terminalDisplayName; }
+    public void setTerminalDisplayName(String terminalDisplayName) { this.terminalDisplayName = terminalDisplayName; }
     public String getCashierUsername() { return cashierUsername; }
     public void setCashierUsername(String cashierUsername) { this.cashierUsername = cashierUsername; }
+    public @Nullable Long getCustomerId() { return customerId; }
+    public void setCustomerId(@Nullable Long customerId) { this.customerId = customerId; }
     public String getCustomerName() { return customerName; }
     public void setCustomerName(String customerName) { this.customerName = customerName; }
     public String getCustomerPhone() { return customerPhone; }

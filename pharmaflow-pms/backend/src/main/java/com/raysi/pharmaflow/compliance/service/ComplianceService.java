@@ -17,6 +17,8 @@ public interface ComplianceService {
 
     void recordControlledDispenses(List<ComplianceDtos.RecordControlledDispenseCommand> commands);
 
+    void recordControlledReturns(List<ComplianceDtos.RecordControlledReturnCommand> commands);
+
     void markBillEntriesVoided(Long billId);
 
     List<ComplianceDtos.ControlledDrugEntryDto> searchControlledRegister(

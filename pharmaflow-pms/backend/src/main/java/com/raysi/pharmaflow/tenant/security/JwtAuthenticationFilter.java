@@ -6,6 +6,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -34,6 +35,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             if (header != null && header.startsWith("Bearer ")) {
                 String token = header.substring(7).trim();
                 String terminalHeader = request.getHeader("X-Terminal-Code");
+                String terminalIdHeader = request.getHeader("X-Terminal-Id");
                 AuthenticatedUser principal = jwtService.parseAndValidate(token, terminalHeader);
                 if (principal != null && SecurityContextHolder.getContext().getAuthentication() == null) {
                     var authToken = new UsernamePasswordAuthenticationToken(
@@ -43,12 +45,24 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     );
                     SecurityContextHolder.getContext().setAuthentication(authToken);
                     TenantContext.set(principal.tenantId(), principal.tenantSlug());
+                    TenantContext.setTerminalId(parseOptionalLong(terminalIdHeader));
                 }
             }
             filterChain.doFilter(request, response);
         } finally {
             TenantContext.clear();
             SecurityContextHolder.clearContext();
+        }
+    }
+
+    private @Nullable Long parseOptionalLong(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException ex) {
+            return null;
         }
     }
 }

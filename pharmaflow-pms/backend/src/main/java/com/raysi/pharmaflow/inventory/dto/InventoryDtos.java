@@ -5,6 +5,7 @@ import com.raysi.pharmaflow.inventory.model.ExpiryStatus;
 import com.raysi.pharmaflow.inventory.model.SellUnitMode;
 
 import com.raysi.pharmaflow.catalog.dto.CatalogDtos;
+import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
@@ -179,5 +180,95 @@ public final class InventoryDtos {
             String adjustedBy,
             String terminalCode,
             Instant createdAt
+    ) {}
+
+    public record StockBatchSnapshotDto(
+            Long batchId,
+            Long itemId,
+            String batchNumber,
+            LocalDate expiryDate,
+            BigDecimal mrpPerPack,
+            BigDecimal purchaseRatePerPack,
+            int unitsPerPackSnapshot,
+            long baseUnitsAvailable
+    ) {}
+
+    public record QuarantineStockLogDto(
+            Long id,
+            Long itemId,
+            String brandName,
+            String genericSalt,
+            Long batchId,
+            String batchNumber,
+            LocalDate expiryDate,
+            BigDecimal purchaseRatePerPack,
+            int unitsPerPack,
+            String sourceType,
+            @Nullable Long sourceRefId,
+            long baseUnits,
+            String unitsDisplay,
+            String reason,
+            String status,
+            Instant createdAt
+    ) {}
+
+    public record CreateQuarantineRequest(
+            @NotNull Long batchId,
+            @NotBlank String sourceType,
+            @Min(1) long baseUnits,
+            @NotBlank @Size(min = 3, max = 400) String reason
+    ) {}
+
+    public record CreateSupplierReturnLineRequest(
+            @NotNull Long batchId,
+            @Nullable Long quarantineLogId,
+            @Min(1) long baseUnitsReturned,
+            @Nullable @Size(max = 200) String reason
+    ) {}
+
+    public record CreateSupplierReturnRequest(
+            @NotNull Long supplierId,
+            @NotNull LocalDate returnDate,
+            @Nullable @Size(max = 400) String notes,
+            @NotEmpty List<@Valid CreateSupplierReturnLineRequest> items
+    ) {}
+
+    public record SupplierReturnItemDto(
+            Long id,
+            @Nullable Long quarantineLogId,
+            Long itemId,
+            String itemBrandName,
+            String genericSalt,
+            Long batchId,
+            String batchNumber,
+            LocalDate expiryDate,
+            long baseUnitsReturned,
+            String unitsDisplay,
+            int unitsPerPack,
+            BigDecimal purchaseRatePerPack,
+            BigDecimal taxRatePercent,
+            BigDecimal lineTotal,
+            String reason
+    ) {}
+
+    public record SupplierReturnDto(
+            Long id,
+            String debitNoteNumber,
+            Long supplierId,
+            String supplierName,
+            String supplierTaxId,
+            String supplierPhone,
+            @Nullable Long terminalId,
+            String terminalCode,
+            String terminalDisplayName,
+            String createdBy,
+            LocalDate returnDate,
+            BigDecimal subtotal,
+            BigDecimal taxAmount,
+            BigDecimal totalAmount,
+            String notes,
+            Instant createdAt,
+            List<SupplierReturnItemDto> items,
+            TenantDtos.StoreSettingsDto storeSettings
     ) {}
 }

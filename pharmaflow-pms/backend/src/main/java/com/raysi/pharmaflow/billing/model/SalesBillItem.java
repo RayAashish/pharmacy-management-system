@@ -84,6 +84,9 @@ public class SalesBillItem {
     @Column(name = "base_units_deducted", nullable = false)
     private long baseUnitsDeducted;
 
+    @Column(name = "returned_base_units", nullable = false)
+    private long returnedBaseUnits;
+
     @Column(name = "unit_mrp_per_pack", nullable = false, precision = 12, scale = 2)
     private BigDecimal unitMrpPerPack = BigDecimal.ZERO;
 
@@ -143,6 +146,8 @@ public class SalesBillItem {
     public void setUnitsPerPack(int unitsPerPack) { this.unitsPerPack = unitsPerPack; }
     public long getBaseUnitsDeducted() { return baseUnitsDeducted; }
     public void setBaseUnitsDeducted(long baseUnitsDeducted) { this.baseUnitsDeducted = baseUnitsDeducted; }
+    public long getReturnedBaseUnits() { return returnedBaseUnits; }
+    public void setReturnedBaseUnits(long returnedBaseUnits) { this.returnedBaseUnits = returnedBaseUnits; }
     public BigDecimal getUnitMrpPerPack() { return unitMrpPerPack; }
     public void setUnitMrpPerPack(BigDecimal unitMrpPerPack) { this.unitMrpPerPack = unitMrpPerPack; }
     public BigDecimal getLineGrossAmount() { return lineGrossAmount; }

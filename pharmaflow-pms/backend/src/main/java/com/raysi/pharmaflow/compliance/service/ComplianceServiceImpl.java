@@ -105,6 +105,44 @@ public class ComplianceServiceImpl implements ComplianceService {
 
     @Override
     @Transactional
+    public void recordControlledReturns(List<ComplianceDtos.RecordControlledReturnCommand> commands) {
+        if (commands.isEmpty()) {
+            return;
+        }
+        UUID tenantId = SecurityUtils.currentTenantId();
+        List<ControlledDrugEntry> entries = new ArrayList<>();
+        for (ComplianceDtos.RecordControlledReturnCommand cmd : commands) {
+            ControlledDrugEntry entry = new ControlledDrugEntry();
+            entry.setTenantId(tenantId);
+            entry.setBillId(cmd.billId());
+            entry.setReturnId(cmd.returnId());
+            entry.setInvoiceNumber(cmd.returnNumber());
+            entry.setItemId(cmd.itemId());
+            entry.setBrandName(cmd.brandName());
+            entry.setGenericSalt(cmd.genericSalt());
+            entry.setDrugSchedule(cmd.drugSchedule());
+            entry.setBatchNumber(cmd.batchNumber());
+            entry.setExpiryDate(cmd.expiryDate());
+            entry.setQuantityDispensedBaseUnits(cmd.quantityReturnedBaseUnits());
+            entry.setUnitsDisplay("RETURN: " + cmd.unitsDisplay() + " (Appr: " + cmd.supervisorApprovedBy() + ")");
+            entry.setPatientName(cmd.patientName().isBlank() ? "Walk-in Return" : cmd.patientName());
+            entry.setPatientAge(1);
+            entry.setPatientGender("N/A");
+            entry.setPatientPhone(cmd.patientPhone().isBlank() ? "N/A" : cmd.patientPhone());
+            entry.setPatientAddress("Sales Return @ " + cmd.terminalCode());
+            entry.setPrescriberName("Supervisor PIN Verified");
+            entry.setPrescriberRegNo(cmd.supervisorApprovedBy());
+            entry.setDispensedBy(cmd.processedBy());
+            entry.setTerminalCode(cmd.terminalCode());
+            entry.setStatus("RETURNED");
+            entry.setDispensedAt(Instant.now());
+            entries.add(entry);
+        }
+        controlledRepo.saveAll(entries);
+    }
+
+    @Override
+    @Transactional
     public void markBillEntriesVoided(Long billId) {
         UUID tenantId = SecurityUtils.currentTenantId();
         List<ControlledDrugEntry> entries = controlledRepo.findByTenantIdAndBillId(tenantId, billId);
@@ -223,6 +261,7 @@ public class ComplianceServiceImpl implements ComplianceService {
         return new ComplianceDtos.ControlledDrugEntryDto(
                 Objects.requireNonNull(c.getId()),
                 c.getBillId(),
+                c.getReturnId(),
                 c.getInvoiceNumber(),
                 c.getItemId(),
                 c.getBrandName(),

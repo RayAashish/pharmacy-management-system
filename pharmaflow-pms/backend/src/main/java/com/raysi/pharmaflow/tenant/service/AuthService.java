@@ -206,6 +206,10 @@ public class AuthService {
         tenantSettingsRepository.save(settings);
 
         jdbcTemplate.update("INSERT INTO tenant_invoice_sequences (tenant_id, last_val) VALUES (?, 0)", tenantId);
+        jdbcTemplate.update(
+                "INSERT INTO tenant_return_sequences (tenant_id, sales_return_val, purchase_return_val, shift_val) VALUES (?, 0, 0, 0) ON CONFLICT (tenant_id) DO NOTHING",
+                tenantId
+        );
 
         Terminal defaultTerminal = terminalRepository.save(
                 new Terminal(tenantId, "Counter-1", "Front POS Counter 1", TerminalType.POS_COUNTER)

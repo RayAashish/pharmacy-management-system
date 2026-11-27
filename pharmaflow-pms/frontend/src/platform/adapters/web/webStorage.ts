@@ -3,6 +3,7 @@ import { StorageAdapter } from '../../contracts';
 export class WebStorageAdapter implements StorageAdapter {
   private readonly keyPrefix: string;
   private readonly memoryFallback = new Map<string, string>();
+  private readonly sessionMemoryFallback = new Map<string, string>();
 
   constructor(keyPrefix = 'pharmaflow.web.') {
     this.keyPrefix = keyPrefix;
@@ -32,6 +33,33 @@ export class WebStorageAdapter implements StorageAdapter {
       window.localStorage.removeItem(namespaced);
     } catch {
       this.memoryFallback.delete(namespaced);
+    }
+  }
+
+  getSessionItem(key: string): string | null {
+    const namespaced = this.keyPrefix + key;
+    try {
+      return window.sessionStorage.getItem(namespaced);
+    } catch {
+      return this.sessionMemoryFallback.get(namespaced) ?? null;
+    }
+  }
+
+  setSessionItem(key: string, value: string): void {
+    const namespaced = this.keyPrefix + key;
+    try {
+      window.sessionStorage.setItem(namespaced, value);
+    } catch {
+      this.sessionMemoryFallback.set(namespaced, value);
+    }
+  }
+
+  removeSessionItem(key: string): void {
+    const namespaced = this.keyPrefix + key;
+    try {
+      window.sessionStorage.removeItem(namespaced);
+    } catch {
+      this.sessionMemoryFallback.delete(namespaced);
     }
   }
 

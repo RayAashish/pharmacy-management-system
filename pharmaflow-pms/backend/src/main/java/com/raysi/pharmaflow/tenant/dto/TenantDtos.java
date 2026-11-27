@@ -129,16 +129,32 @@ public final class TenantDtos {
     public record TerminalDto(
             Long id,
             String code,
+            String terminalCode,
             String name,
+            String displayName,
             TerminalType terminalType,
+            @Nullable PaperSize receiptPaperSize,
             boolean active,
             Instant lastSeenAt
     ) {}
 
     public record CreateTerminalRequest(
-            @NotBlank @Size(max = 40) String code,
-            @NotBlank @Size(max = 100) String name,
-            @NotNull TerminalType terminalType
+            @Nullable @Size(max = 40) String code,
+            @Nullable @Size(max = 100) String name,
+            @Nullable @Size(max = 100) String displayName,
+            @Nullable TerminalType terminalType,
+            @Nullable PaperSize receiptPaperSize
+    ) {}
+
+    public record UpdateTerminalRequest(
+            @Nullable @Size(max = 100) String name,
+            @Nullable @Size(max = 100) String displayName,
+            @NotNull TerminalType terminalType,
+            @Nullable PaperSize receiptPaperSize
+    ) {}
+
+    public record UpdateTerminalStatusRequest(
+            boolean active
     ) {}
 
     public record PlatformTenantSummaryDto(

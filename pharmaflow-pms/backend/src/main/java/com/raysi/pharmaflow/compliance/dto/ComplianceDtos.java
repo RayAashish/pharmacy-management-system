@@ -41,9 +41,29 @@ public final class ComplianceDtos {
             String terminalCode
     ) {}
 
+    public record RecordControlledReturnCommand(
+            @Nullable Long billId,
+            Long returnId,
+            String returnNumber,
+            Long itemId,
+            String brandName,
+            String genericSalt,
+            DrugSchedule drugSchedule,
+            String batchNumber,
+            LocalDate expiryDate,
+            long quantityReturnedBaseUnits,
+            String unitsDisplay,
+            String patientName,
+            String patientPhone,
+            String processedBy,
+            String supervisorApprovedBy,
+            String terminalCode
+    ) {}
+
     public record ControlledDrugEntryDto(
             Long id,
-            Long billId,
+            @Nullable Long billId,
+            @Nullable Long returnId,
             String invoiceNumber,
             Long itemId,
             String brandName,

@@ -26,6 +26,8 @@ public interface CatalogService {
 
     Map<Long, CatalogDtos.MedicineItemDto> getMedicinesByIds(Collection<Long> ids);
 
+    List<CatalogDtos.MedicineItemDto> findActiveByGenericSalt(String genericSalt);
+
     CatalogDtos.MedicineItemDto createMedicine(CatalogDtos.UpsertMedicineRequest request);
 
     CatalogDtos.MedicineItemDto updateMedicine(Long id, CatalogDtos.UpsertMedicineRequest request);

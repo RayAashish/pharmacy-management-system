@@ -521,7 +521,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoggedIn }) => {
                       {terminals.length > 0 ? (
                         terminals.map((t) => (
                           <option key={t.code} value={t.code}>
-                            {t.code} — {t.name}
+                            {t.displayName || t.name} ({t.code})
                           </option>
                         ))
                       ) : (

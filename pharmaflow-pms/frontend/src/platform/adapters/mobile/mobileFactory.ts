@@ -50,6 +50,18 @@ class MobileStorageAdapter implements StorageAdapter {
     }).catch(() => null);
   }
 
+  getSessionItem(key: string): string | null {
+    return this.fallback.getSessionItem(key);
+  }
+
+  setSessionItem(key: string, value: string): void {
+    this.fallback.setSessionItem(key, value);
+  }
+
+  removeSessionItem(key: string): void {
+    this.fallback.removeSessionItem(key);
+  }
+
   getJson<T>(key: string): T | null {
     return this.fallback.getJson<T>(key);
   }

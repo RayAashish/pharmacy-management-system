@@ -1,8 +1,10 @@
 package com.raysi.pharmaflow.billing.service;
 
 import com.raysi.pharmaflow.billing.dto.BillingDtos;
+import com.raysi.pharmaflow.billing.dto.SalesReturnDtos;
 import com.raysi.pharmaflow.billing.model.BillPayment;
 import com.raysi.pharmaflow.billing.model.BillStatus;
+import com.raysi.pharmaflow.billing.model.PaymentMode;
 import com.raysi.pharmaflow.billing.model.SalesBill;
 import com.raysi.pharmaflow.billing.model.SalesBillItem;
 import com.raysi.pharmaflow.billing.repository.SalesBillRepository;
@@ -15,6 +17,8 @@ import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
 import com.raysi.pharmaflow.compliance.dto.ComplianceDtos;
 import com.raysi.pharmaflow.compliance.service.ComplianceService;
+import com.raysi.pharmaflow.customer.dto.CustomerDtos;
+import com.raysi.pharmaflow.customer.service.CustomerService;
 import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
 import com.raysi.pharmaflow.inventory.model.SellUnitMode;
 import com.raysi.pharmaflow.inventory.service.InventoryService;
@@ -51,6 +55,8 @@ public class BillingServiceImpl implements BillingService {
     private final InventoryService inventoryService;
     private final ComplianceService complianceService;
     private final TenantService tenantService;
+    private final CustomerService customerService;
+    private final SalesReturnService salesReturnService;
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
@@ -61,6 +67,8 @@ public class BillingServiceImpl implements BillingService {
             InventoryService inventoryService,
             ComplianceService complianceService,
             TenantService tenantService,
+            CustomerService customerService,
+            SalesReturnService salesReturnService,
             ApplicationEventPublisher eventPublisher,
             TransactionTemplate transactionTemplate,
             ObjectMapper objectMapper
@@ -70,6 +78,8 @@ public class BillingServiceImpl implements BillingService {
         this.inventoryService = inventoryService;
         this.complianceService = complianceService;
         this.tenantService = tenantService;
+        this.customerService = customerService;
+        this.salesReturnService = salesReturnService;
         this.eventPublisher = eventPublisher;
         this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
@@ -149,12 +159,22 @@ public class BillingServiceImpl implements BillingService {
 
         Instant now = Instant.now();
         String username = SecurityUtils.currentUsername();
-        String terminalCode = SecurityUtils.currentTerminalCode();
+        TenantDtos.TerminalDto terminal = tenantService.resolveCurrentTerminal();
+        String terminalCode = terminal.code();
+
+        Long resolvedCustomerId = customerService.resolveOrCreateCustomer(
+                request.customerId(),
+                request.customerName(),
+                request.customerPhone()
+        );
 
         bill.setInvoiceNumber(invoiceNumber);
         bill.setStatus(BillStatus.FINALIZED);
+        bill.setTerminalId(terminal.id());
         bill.setTerminalCode(terminalCode);
+        bill.setTerminalDisplayName(terminal.displayName());
         bill.setCashierUsername(username);
+        bill.setCustomerId(resolvedCustomerId);
         bill.setCustomerName(normalizeCustomerName(request.customerName()));
         bill.setCustomerPhone(request.customerPhone() != null ? request.customerPhone().trim() : "");
         bill.setHoldLabel(null);
@@ -261,18 +281,32 @@ public class BillingServiceImpl implements BillingService {
         BigDecimal grandTotal = taxableTotal.add(taxTotal).setScale(2, RoundingMode.HALF_UP);
 
         BigDecimal paidAmount = BigDecimal.ZERO;
+        BigDecimal creditAccountAmount = BigDecimal.ZERO;
         for (BillingDtos.PaymentSplitRequest payReq : request.payments()) {
             BigDecimal amt = payReq.amount().setScale(2, RoundingMode.HALF_UP);
             if (amt.compareTo(BigDecimal.ZERO) <= 0 && request.payments().size() > 1) {
                 continue;
             }
             paidAmount = paidAmount.add(amt);
+            if (payReq.paymentMode() == PaymentMode.CREDIT_ACCOUNT) {
+                creditAccountAmount = creditAccountAmount.add(amt);
+            }
             BillPayment payment = new BillPayment();
             payment.setTenantId(tenantId);
             payment.setPaymentMode(payReq.paymentMode());
             payment.setAmount(amt);
             payment.setReferenceNo(payReq.referenceNo() != null ? payReq.referenceNo().trim() : "");
             bill.addPayment(payment);
+        }
+
+        if (creditAccountAmount.compareTo(BigDecimal.ZERO) > 0) {
+            if (resolvedCustomerId == null) {
+                throw new BusinessRuleException(
+                        "CUSTOMER_REQUIRED_FOR_CREDIT",
+                        "Select a registered customer or enter a customer phone number for Credit Account (Khata) billing."
+                );
+            }
+            customerService.applyCreditSaleCharge(resolvedCustomerId, creditAccountAmount);
         }
 
         if (paidAmount.compareTo(grandTotal) < 0) {
@@ -377,15 +411,19 @@ public class BillingServiceImpl implements BillingService {
         }
 
         Instant now = Instant.now();
+        TenantDtos.TerminalDto terminal = tenantService.resolveCurrentTerminal();
         String customerName = normalizeCustomerName(request.customerName());
         String label = request.holdLabel() != null && !request.holdLabel().isBlank()
                 ? request.holdLabel().trim()
-                : customerName + " · " + SecurityUtils.currentTerminalCode();
+                : customerName + " · " + terminal.displayName();
 
         bill.setStatus(BillStatus.HELD);
         bill.setInvoiceNumber(null);
-        bill.setTerminalCode(SecurityUtils.currentTerminalCode());
+        bill.setTerminalId(terminal.id());
+        bill.setTerminalCode(terminal.code());
+        bill.setTerminalDisplayName(terminal.displayName());
         bill.setCashierUsername(SecurityUtils.currentUsername());
+        bill.setCustomerId(request.customerId());
         bill.setCustomerName(customerName);
         bill.setCustomerPhone(request.customerPhone() != null ? request.customerPhone().trim() : "");
         bill.setHoldLabel(label);
@@ -541,6 +579,10 @@ public class BillingServiceImpl implements BillingService {
             throw new BusinessRuleException("INVALID_VOID_STATE",
                     "Only FINALIZED invoices can be voided (current status: " + bill.getStatus() + ").");
         }
+        if (bill.getItems().stream().anyMatch(i -> i.getReturnedBaseUnits() > 0)) {
+            throw new BusinessRuleException("CANNOT_VOID_AFTER_RETURN",
+                    "Cannot void an invoice after partial sales returns were recorded. Process remaining items via Sales Return.");
+        }
 
         TenantDtos.StoreSettingsDto settings = tenantService.getStoreSettings();
         BillingDtos.SalesBillDto beforeSnapshot = toDto(bill, settings);
@@ -554,6 +596,16 @@ public class BillingServiceImpl implements BillingService {
                 .toList();
         inventoryService.restoreStockForVoid(restores);
         complianceService.markBillEntriesVoided(Objects.requireNonNull(bill.getId()));
+
+        if (bill.getCustomerId() != null) {
+            BigDecimal creditAmount = bill.getPayments().stream()
+                    .filter(p -> p.getPaymentMode() == PaymentMode.CREDIT_ACCOUNT)
+                    .map(BillPayment::getAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (creditAmount.compareTo(BigDecimal.ZERO) > 0) {
+                customerService.applyCreditNoteRefund(bill.getCustomerId(), creditAmount);
+            }
+        }
 
         Instant now = Instant.now();
         String actor = SecurityUtils.currentUsername();
@@ -581,6 +633,72 @@ public class BillingServiceImpl implements BillingService {
         ));
 
         return afterSnapshot;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public BillingDtos.CustomerLedgerDto getCustomerLedger(Long customerId) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        CustomerDtos.CustomerDto customer = customerService.getCustomer(customerId);
+        TenantDtos.StoreSettingsDto settings = tenantService.getStoreSettings();
+        List<BillingDtos.SalesBillDto> invoices = salesBillRepository
+                .findByTenantIdAndCustomerIdAndStatusOrderByFinalizedAtDesc(tenantId, customerId, BillStatus.FINALIZED)
+                .stream()
+                .limit(50)
+                .map(b -> toDto(b, settings))
+                .toList();
+        List<CustomerDtos.CustomerCreditPaymentDto> repayments = customerService.listRepayments(customerId);
+        List<Long> invoiceIds = invoices.stream().map(BillingDtos.SalesBillDto::id).toList();
+        List<SalesReturnDtos.SalesReturnDto> returns = salesReturnService.listReturns(null).stream()
+                .filter(r -> Objects.equals(r.customerId(), customerId)
+                        || (r.originalBillId() != null && invoiceIds.contains(r.originalBillId())))
+                .toList();
+        return new BillingDtos.CustomerLedgerDto(customer, invoices, repayments, returns);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public BillingDtos.LastCustomerRxDto getLastCustomerRx(Long customerId) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        CustomerDtos.CustomerDto customer = customerService.getCustomer(customerId);
+        List<SalesBill> invoices = salesBillRepository
+                .findByTenantIdAndCustomerIdAndStatusOrderByFinalizedAtDesc(tenantId, customerId, BillStatus.FINALIZED);
+        if (invoices.isEmpty()) {
+            return new BillingDtos.LastCustomerRxDto(customer.id(), customer.name(), null, null, null, List.of());
+        }
+        SalesBill latest = invoices.getFirst();
+        Map<Long, BillingDtos.LastRxLineDto> mergedByItem = new LinkedHashMap<>();
+        for (SalesBillItem item : latest.getItems()) {
+            long units = item.getBaseUnitsDeducted() > 0 ? item.getBaseUnitsDeducted() : item.getQuantity();
+            BillingDtos.LastRxLineDto existing = mergedByItem.get(item.getItemId());
+            if (existing == null) {
+                mergedByItem.put(item.getItemId(), new BillingDtos.LastRxLineDto(
+                        item.getItemId(),
+                        item.getItemBrandName(),
+                        item.getItemGenericSalt(),
+                        item.getSellUnitMode(),
+                        item.getQuantity(),
+                        units
+                ));
+            } else {
+                mergedByItem.put(item.getItemId(), new BillingDtos.LastRxLineDto(
+                        existing.itemId(),
+                        existing.brandName(),
+                        existing.genericSalt(),
+                        SellUnitMode.BASE_UNIT,
+                        (int) (existing.requestedBaseUnits() + units),
+                        existing.requestedBaseUnits() + units
+                ));
+            }
+        }
+        return new BillingDtos.LastCustomerRxDto(
+                customer.id(),
+                customer.name(),
+                latest.getInvoiceNumber(),
+                latest.getFinalizedAt(),
+                deserializeControlledDetails(latest.getHeldControlledMetadata()),
+                List.copyOf(mergedByItem.values())
+        );
     }
 
     private BigDecimal computeLineGross(BigDecimal mrpPerPack, SellUnitMode mode, int quantity, int unitsPerPack) {
@@ -634,6 +752,8 @@ public class BillingServiceImpl implements BillingService {
                         i.getQuantity(),
                         i.getUnitsPerPack(),
                         i.getBaseUnitsDeducted(),
+                        i.getReturnedBaseUnits(),
+                        Math.max(0L, i.getBaseUnitsDeducted() - i.getReturnedBaseUnits()),
                         i.getUnitMrpPerPack(),
                         i.getLineGrossAmount(),
                         i.getDiscountPercent(),
@@ -658,8 +778,11 @@ public class BillingServiceImpl implements BillingService {
                 Objects.requireNonNull(b.getId()),
                 b.getInvoiceNumber(),
                 b.getStatus(),
+                b.getTerminalId(),
                 b.getTerminalCode(),
+                b.getTerminalDisplayName().isBlank() ? b.getTerminalCode() : b.getTerminalDisplayName(),
                 b.getCashierUsername(),
+                b.getCustomerId(),
                 b.getCustomerName(),
                 b.getCustomerPhone(),
                 b.getSubtotalAmount(),

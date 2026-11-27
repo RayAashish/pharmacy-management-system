@@ -22,4 +22,8 @@ public interface BillingService {
     List<BillingDtos.SalesBillDto> searchBills(@Nullable BillStatus status, @Nullable String q);
 
     BillingDtos.SalesBillDto voidBill(Long id, BillingDtos.VoidBillRequest request);
+
+    BillingDtos.CustomerLedgerDto getCustomerLedger(Long customerId);
+
+    BillingDtos.LastCustomerRxDto getLastCustomerRx(Long customerId);
 }

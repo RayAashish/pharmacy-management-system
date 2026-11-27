@@ -5,11 +5,14 @@ import { PosBillingView } from './components/PosBillingView';
 import { PurchaseEntryView } from './components/PurchaseEntryView';
 import { InventoryView } from './components/InventoryView';
 import { SalesComplianceView } from './components/SalesComplianceView';
+import { CustomersView } from './components/CustomersView';
 import { AdminSettingsView } from './components/AdminSettingsView';
 import { PlatformAdminView } from './components/PlatformAdminView';
+import { ShiftZReportModal } from './components/ShiftZReportModal';
 import { STORAGE_KEYS, storageAdapter } from './platform/storage';
 import { pharmaApi } from './services/pharmaApi';
 import {
+  ActiveShiftStatusDto,
   BackupOverviewDto,
   HealthResponse,
   LoginResponse,
@@ -26,7 +29,10 @@ export const App: React.FC = () => {
     storageAdapter.getJson<UserAccountDto>(STORAGE_KEYS.AUTH_USER)
   );
   const [terminalCode, setTerminalCode] = useState<string>(
-    () => storageAdapter.getItem(STORAGE_KEYS.TERMINAL_CODE) ?? 'Counter-1'
+    () =>
+      storageAdapter.getSessionItem(STORAGE_KEYS.TERMINAL_CODE) ??
+      storageAdapter.getItem(STORAGE_KEYS.TERMINAL_CODE) ??
+      'Counter-1'
   );
   const [storeSettings, setStoreSettings] = useState<StoreSettingsDto | null>(() =>
     storageAdapter.getJson<StoreSettingsDto>(STORAGE_KEYS.STORE_SETTINGS)
@@ -39,16 +45,32 @@ export const App: React.FC = () => {
   const [terminals, setTerminals] = useState<TerminalDto[]>([]);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [backupOverview, setBackupOverview] = useState<BackupOverviewDto | null>(null);
+  const [shiftStatus, setShiftStatus] = useState<ActiveShiftStatusDto | null>(null);
+  const [showShiftModal, setShowShiftModal] = useState(false);
+  const [pendingRefillCustomerId, setPendingRefillCustomerId] = useState<number | null>(null);
 
   const handleLogout = useCallback(() => {
     storageAdapter.removeItem(STORAGE_KEYS.AUTH_TOKEN);
     storageAdapter.removeItem(STORAGE_KEYS.AUTH_USER);
     storageAdapter.removeItem(STORAGE_KEYS.STORE_SETTINGS);
+    storageAdapter.removeSessionItem(STORAGE_KEYS.TERMINAL_CODE);
+    storageAdapter.removeSessionItem(STORAGE_KEYS.TERMINAL_ID);
     setToken(null);
     setUser(null);
     setStoreSettings(null);
+    setShiftStatus(null);
     setActiveView('pos');
   }, []);
+
+  const refreshShiftStatus = useCallback(async () => {
+    if (!token) return;
+    try {
+      const s = await pharmaApi.getActiveShiftStatus();
+      setShiftStatus(s);
+    } catch {
+      // ignore on super admin
+    }
+  }, [token]);
 
   const refreshSystemContext = useCallback(async () => {
     if (!token) return;
@@ -64,21 +86,33 @@ export const App: React.FC = () => {
         return;
       }
 
-      const [settings, terms, hlth, bks] = await Promise.all([
+      const [settings, terms, hlth, bks, activeShift] = await Promise.all([
         pharmaApi.getSettings(),
         pharmaApi.listTerminals(),
         pharmaApi.health().catch(() => null),
         pharmaApi.getBackups().catch(() => null),
+        pharmaApi.getActiveShiftStatus().catch(() => null),
       ]);
       setStoreSettings(settings);
       storageAdapter.setJson(STORAGE_KEYS.STORE_SETTINGS, settings);
       setTerminals(terms);
       if (hlth) setHealth(hlth);
       if (bks) setBackupOverview(bks);
+      if (activeShift) setShiftStatus(activeShift);
+
+      // Ensure per-window sessionStorage captures matching terminalId
+      const matched = terms.find((t) => t.code === terminalCode) ?? terms.find((t) => t.active);
+      if (matched) {
+        storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_CODE, matched.code);
+        storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_ID, String(matched.id));
+        if (matched.code !== terminalCode) {
+          setTerminalCode(matched.code);
+        }
+      }
     } catch {
       handleLogout();
     }
-  }, [token, handleLogout]);
+  }, [token, terminalCode, handleLogout]);
 
   useEffect(() => {
     void refreshSystemContext();
@@ -99,7 +133,7 @@ export const App: React.FC = () => {
   const handleLoggedIn = (res: LoginResponse) => {
     storageAdapter.setItem(STORAGE_KEYS.AUTH_TOKEN, res.token);
     storageAdapter.setJson(STORAGE_KEYS.AUTH_USER, res.user);
-    storageAdapter.setItem(STORAGE_KEYS.TERMINAL_CODE, res.terminalCode);
+    storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_CODE, res.terminalCode);
     storageAdapter.setJson(STORAGE_KEYS.STORE_SETTINGS, res.storeSettings);
 
     setToken(res.token);
@@ -109,10 +143,12 @@ export const App: React.FC = () => {
     setActiveView(res.user.role === 'SUPER_ADMIN' ? 'platform' : 'pos');
   };
 
-  const handleSwitchTerminal = (code: string) => {
-    setTerminalCode(code);
-    storageAdapter.setItem(STORAGE_KEYS.TERMINAL_CODE, code);
-    void pharmaApi.heartbeat(code).catch(() => null);
+  const handleSwitchTerminal = (terminal: TerminalDto) => {
+    setTerminalCode(terminal.code);
+    storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_CODE, terminal.code);
+    storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_ID, String(terminal.id));
+    void pharmaApi.heartbeat(terminal.code).catch(() => null);
+    void refreshShiftStatus();
   };
 
   const handleSettingsUpdated = (updated: StoreSettingsDto) => {
@@ -136,13 +172,20 @@ export const App: React.FC = () => {
         storeSettings={storeSettings}
         health={health}
         backupOverview={backupOverview}
+        shiftStatus={shiftStatus}
+        onOpenShiftModal={() => setShowShiftModal(true)}
         onLogout={handleLogout}
       />
 
       <main className="flex-1">
         {activeView === 'platform' && user.role === 'SUPER_ADMIN' && <PlatformAdminView />}
         {user.role !== 'SUPER_ADMIN' && activeView === 'pos' && (
-          <PosBillingView storeSettings={storeSettings} />
+          <PosBillingView
+            storeSettings={storeSettings}
+            pendingRefillCustomerId={pendingRefillCustomerId}
+            onClearPendingRefill={() => setPendingRefillCustomerId(null)}
+            onSaleCompleted={() => void refreshShiftStatus()}
+          />
         )}
         {user.role !== 'SUPER_ADMIN' && activeView === 'purchases' && (
           <PurchaseEntryView storeSettings={storeSettings} userRole={user.role} />
@@ -151,7 +194,20 @@ export const App: React.FC = () => {
           <InventoryView storeSettings={storeSettings} userRole={user.role} />
         )}
         {user.role !== 'SUPER_ADMIN' && activeView === 'sales' && (
-          <SalesComplianceView storeSettings={storeSettings} userRole={user.role} />
+          <SalesComplianceView
+            storeSettings={storeSettings}
+            userRole={user.role}
+            onReturnCompleted={() => void refreshShiftStatus()}
+          />
+        )}
+        {user.role !== 'SUPER_ADMIN' && activeView === 'customers' && (
+          <CustomersView
+            storeSettings={storeSettings}
+            onTriggerPosRefill={(custId) => {
+              setPendingRefillCustomerId(custId);
+              setActiveView('pos');
+            }}
+          />
         )}
         {activeView === 'settings' && user.role === 'ADMIN' && (
           <AdminSettingsView
@@ -161,6 +217,13 @@ export const App: React.FC = () => {
           />
         )}
       </main>
+
+      {showShiftModal && (
+        <ShiftZReportModal
+          onClose={() => setShowShiftModal(false)}
+          onShiftChanged={() => void refreshShiftStatus()}
+        />
+      )}
     </div>
   );
 };

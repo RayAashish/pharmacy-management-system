@@ -11,6 +11,7 @@ import com.raysi.pharmaflow.tenant.model.PaperSize;
 import com.raysi.pharmaflow.tenant.model.Tenant;
 import com.raysi.pharmaflow.tenant.model.TenantSettings;
 import com.raysi.pharmaflow.tenant.model.Terminal;
+import com.raysi.pharmaflow.tenant.model.TerminalType;
 import com.raysi.pharmaflow.tenant.model.UserAccount;
 import com.raysi.pharmaflow.tenant.model.UserRole;
 import com.raysi.pharmaflow.tenant.repository.TenantRepository;
@@ -200,12 +201,93 @@ public class TenantServiceImpl implements TenantService {
     @Transactional
     public TenantDtos.TerminalDto createTerminal(TenantDtos.CreateTerminalRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();
-        String code = request.code().trim();
+        String rawDisplay = firstNonBlank(request.displayName(), request.name());
+        if (rawDisplay == null) {
+            throw new BusinessRuleException("INVALID_TERMINAL_NAME", "Counter display name is required");
+        }
+        String displayName = rawDisplay.trim();
+        String code = request.code() != null && !request.code().isBlank()
+                ? request.code().trim()
+                : generateUniqueTerminalCode(tenantId, displayName);
         if (terminalRepository.existsByTenantIdAndCodeIgnoreCase(tenantId, code)) {
             throw new BusinessRuleException("DUPLICATE_TERMINAL", "Terminal code already exists: " + code);
         }
-        Terminal saved = terminalRepository.save(new Terminal(tenantId, code, request.name().trim(), request.terminalType()));
-        return toTerminalDto(saved);
+        TerminalType type = request.terminalType() != null ? request.terminalType() : TerminalType.HYBRID;
+        Terminal saved = terminalRepository.save(
+                new Terminal(tenantId, code, displayName, type, request.receiptPaperSize())
+        );
+        TenantDtos.TerminalDto dto = toTerminalDto(saved);
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.TERMINAL_UPDATED,
+                "Terminal",
+                String.valueOf(saved.getId()),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Created counter terminal '" + dto.displayName() + "' (" + dto.code() + ")",
+                null,
+                dto
+        ));
+        return dto;
+    }
+
+    @Override
+    @Transactional
+    public TenantDtos.TerminalDto updateTerminal(Long id, TenantDtos.UpdateTerminalRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        Terminal terminal = terminalRepository.findByIdAndTenantId(id, tenantId)
+                .orElseThrow(() -> new NotFoundException("Terminal not found: " + id));
+        String rawDisplay = firstNonBlank(request.displayName(), request.name());
+        if (rawDisplay == null) {
+            throw new BusinessRuleException("INVALID_TERMINAL_NAME", "Counter display name is required");
+        }
+        TenantDtos.TerminalDto before = toTerminalDto(terminal);
+        terminal.setName(rawDisplay.trim());
+        terminal.setTerminalType(request.terminalType());
+        terminal.setReceiptPaperSize(request.receiptPaperSize());
+        TenantDtos.TerminalDto after = toTerminalDto(terminalRepository.save(terminal));
+
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.TERMINAL_UPDATED,
+                "Terminal",
+                String.valueOf(terminal.getId()),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Updated counter '" + before.displayName() + "' -> '" + after.displayName() + "' (" + after.terminalType() + ")",
+                before,
+                after
+        ));
+        return after;
+    }
+
+    @Override
+    @Transactional
+    public TenantDtos.TerminalDto updateTerminalStatus(Long id, boolean active) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        Terminal terminal = terminalRepository.findByIdAndTenantId(id, tenantId)
+                .orElseThrow(() -> new NotFoundException("Terminal not found: " + id));
+        if (!active && terminal.isActive()) {
+            long activeCount = terminalRepository.countByTenantIdAndActiveTrue(tenantId);
+            if (activeCount <= 1) {
+                throw new BusinessRuleException("PROTECTED_TERMINAL", "At least one active counter terminal must remain enabled.");
+            }
+        }
+        TenantDtos.TerminalDto before = toTerminalDto(terminal);
+        terminal.setActive(active);
+        TenantDtos.TerminalDto after = toTerminalDto(terminalRepository.save(terminal));
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.TERMINAL_UPDATED,
+                "Terminal",
+                String.valueOf(terminal.getId()),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                (active ? "Activated" : "Deactivated") + " counter '" + after.displayName() + "'",
+                before,
+                after
+        ));
+        return after;
     }
 
     @Override
@@ -214,8 +296,52 @@ public class TenantServiceImpl implements TenantService {
         UUID tenantId = SecurityUtils.currentTenantId();
         Terminal terminal = terminalRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> new NotFoundException("Terminal not found: " + id));
-        terminal.setActive(!terminal.isActive());
-        return toTerminalDto(terminalRepository.save(terminal));
+        return updateTerminalStatus(id, !terminal.isActive());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TenantDtos.TerminalDto resolveCurrentTerminal() {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        Long headerTermId = TenantContext.currentTerminalId();
+        if (headerTermId != null) {
+            var byId = terminalRepository.findByIdAndTenantId(headerTermId, tenantId);
+            if (byId.isPresent()) {
+                return toTerminalDto(byId.get());
+            }
+        }
+        String code = SecurityUtils.currentTerminalCode();
+        var byCode = terminalRepository.findByTenantIdAndCodeIgnoreCase(tenantId, code);
+        if (byCode.isPresent()) {
+            return toTerminalDto(byCode.get());
+        }
+        Terminal fallback = terminalRepository.findByTenantIdAndActiveTrueOrderByIdAsc(tenantId)
+                .stream()
+                .findFirst()
+                .orElseThrow(() -> new NotFoundException("No active counter terminal configured for this pharmacy."));
+        return toTerminalDto(fallback);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public String verifySupervisorPin(String rawPin) {
+        if (rawPin == null || rawPin.isBlank()) {
+            throw new BusinessRuleException("SUPERVISOR_PIN_REQUIRED", "Supervisor PIN is required for controlled drug returns.");
+        }
+        UUID tenantId = SecurityUtils.currentTenantId();
+        String trimmedPin = rawPin.trim();
+        List<UserAccount> supervisors = userAccountRepository.findByTenantIdOrderByIdAsc(tenantId).stream()
+                .filter(u -> u.isActive()
+                        && (u.getRole() == UserRole.ADMIN || u.getRole() == UserRole.PHARMACIST)
+                        && u.getPinHash() != null
+                        && !u.getPinHash().isBlank())
+                .toList();
+        for (UserAccount sup : supervisors) {
+            if (passwordEncoder.matches(trimmedPin, sup.getPinHash())) {
+                return sup.getUsername();
+            }
+        }
+        throw new BusinessRuleException("INVALID_SUPERVISOR_PIN", "Supervisor PIN verification failed (requires active Admin or Pharmacist PIN).");
     }
 
     @Override
@@ -410,11 +536,38 @@ public class TenantServiceImpl implements TenantService {
         return new TenantDtos.TerminalDto(
                 t.getId() != null ? t.getId() : 0L,
                 t.getCode(),
+                t.getCode(),
+                t.getName(),
                 t.getName(),
                 t.getTerminalType(),
+                t.getReceiptPaperSize(),
                 t.isActive(),
                 t.getLastSeenAt()
         );
+    }
+
+    private @Nullable String firstNonBlank(@Nullable String primary, @Nullable String secondary) {
+        if (primary != null && !primary.isBlank()) return primary;
+        if (secondary != null && !secondary.isBlank()) return secondary;
+        return null;
+    }
+
+    private String generateUniqueTerminalCode(UUID tenantId, String displayName) {
+        String slug = displayName.toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^a-z0-9]+", "-")
+                .replaceAll("^-+|-+$", "");
+        if (slug.isBlank()) {
+            slug = "counter";
+        }
+        if (slug.length() > 30) {
+            slug = slug.substring(0, 30).replaceAll("-+$", "");
+        }
+        String candidate = slug;
+        int suffix = 2;
+        while (terminalRepository.existsByTenantIdAndCodeIgnoreCase(tenantId, candidate)) {
+            candidate = slug + "-" + suffix++;
+        }
+        return candidate;
     }
 
     private TenantDtos.UserAccountDto toUserDto(UserAccount u, String tenantSlug) {

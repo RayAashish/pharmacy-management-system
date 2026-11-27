@@ -50,4 +50,18 @@ public class PurchaseController {
     ) {
         return inventoryService.recordPurchase(request);
     }
+
+    @GetMapping("/purchases/returns")
+    public List<InventoryDtos.SupplierReturnDto> listSupplierReturns() {
+        return inventoryService.listSupplierReturns();
+    }
+
+    @PostMapping("/purchases/returns")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
+    public InventoryDtos.SupplierReturnDto createSupplierReturn(
+            @Valid @RequestBody InventoryDtos.CreateSupplierReturnRequest request
+    ) {
+        return inventoryService.createSupplierReturn(request);
+    }
 }

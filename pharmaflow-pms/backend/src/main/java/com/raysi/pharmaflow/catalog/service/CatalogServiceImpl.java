@@ -79,6 +79,20 @@ public class CatalogServiceImpl implements CatalogService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public List<CatalogDtos.MedicineItemDto> findActiveByGenericSalt(String genericSalt) {
+        if (genericSalt.isBlank()) {
+            return List.of();
+        }
+        UUID tenantId = SecurityUtils.currentTenantId();
+        return medicineItemRepository
+                .findByTenantIdAndGenericSaltIgnoreCaseAndActiveTrueOrderByBrandNameAsc(tenantId, genericSalt.trim())
+                .stream()
+                .map(this::toDto)
+                .toList();
+    }
+
+    @Override
     @Transactional
     public CatalogDtos.MedicineItemDto createMedicine(CatalogDtos.UpsertMedicineRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();

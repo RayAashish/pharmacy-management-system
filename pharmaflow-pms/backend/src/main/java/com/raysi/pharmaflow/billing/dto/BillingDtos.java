@@ -7,6 +7,7 @@ import com.raysi.pharmaflow.catalog.model.DosageForm;
 import com.raysi.pharmaflow.catalog.model.DrugSchedule;
 import com.raysi.pharmaflow.catalog.model.UnitType;
 import com.raysi.pharmaflow.compliance.dto.ComplianceDtos;
+import com.raysi.pharmaflow.customer.dto.CustomerDtos;
 import com.raysi.pharmaflow.inventory.model.SellUnitMode;
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import jakarta.validation.Valid;
@@ -50,8 +51,22 @@ public final class BillingDtos {
             @Nullable @Size(max = 120) String holdLabel,
             @Nullable @Size(max = 400) String notes,
             ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
-            @NotEmpty List<@Valid BillLineRequest> items
-    ) {}
+            @NotEmpty List<@Valid BillLineRequest> items,
+            @Nullable Long customerId
+    ) {
+        public HoldBillRequest(
+                @Nullable Long heldBillId,
+                @Nullable String customerName,
+                @Nullable String customerPhone,
+                @Nullable BigDecimal billDiscountPercent,
+                @Nullable String holdLabel,
+                @Nullable String notes,
+                ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
+                List<BillLineRequest> items
+        ) {
+            this(heldBillId, customerName, customerPhone, billDiscountPercent, holdLabel, notes, controlledPatientDetails, items, null);
+        }
+    }
 
     public record FinalizeBillRequest(
             @Nullable Long heldBillId,
@@ -61,8 +76,22 @@ public final class BillingDtos {
             @Nullable @Size(max = 400) String notes,
             ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
             @NotEmpty List<@Valid BillLineRequest> items,
-            @NotEmpty List<@Valid PaymentSplitRequest> payments
-    ) {}
+            @NotEmpty List<@Valid PaymentSplitRequest> payments,
+            @Nullable Long customerId
+    ) {
+        public FinalizeBillRequest(
+                @Nullable Long heldBillId,
+                @Nullable String customerName,
+                @Nullable String customerPhone,
+                @Nullable BigDecimal billDiscountPercent,
+                @Nullable String notes,
+                ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
+                List<BillLineRequest> items,
+                List<PaymentSplitRequest> payments
+        ) {
+            this(heldBillId, customerName, customerPhone, billDiscountPercent, notes, controlledPatientDetails, items, payments, null);
+        }
+    }
 
     public record VoidBillRequest(
             @NotBlank @Size(min = 3, max = 400) String voidReason
@@ -84,6 +113,8 @@ public final class BillingDtos {
             int quantity,
             int unitsPerPack,
             long baseUnitsDeducted,
+            long returnedBaseUnits,
+            long remainingReturnableBaseUnits,
             BigDecimal unitMrpPerPack,
             BigDecimal lineGrossAmount,
             BigDecimal discountPercent,
@@ -105,8 +136,11 @@ public final class BillingDtos {
             Long id,
             @Nullable String invoiceNumber,
             BillStatus status,
+            @Nullable Long terminalId,
             String terminalCode,
+            String terminalDisplayName,
             String cashierUsername,
+            @Nullable Long customerId,
             String customerName,
             String customerPhone,
             BigDecimal subtotalAmount,
@@ -141,5 +175,30 @@ public final class BillingDtos {
             int lineCount,
             BigDecimal estimatedTotal,
             Instant updatedAt
+    ) {}
+
+    public record CustomerLedgerDto(
+            CustomerDtos.CustomerDto customer,
+            List<SalesBillDto> invoices,
+            List<CustomerDtos.CustomerCreditPaymentDto> repayments,
+            List<SalesReturnDtos.SalesReturnDto> returns
+    ) {}
+
+    public record LastRxLineDto(
+            Long itemId,
+            String brandName,
+            String genericSalt,
+            SellUnitMode sellUnitMode,
+            int quantity,
+            long requestedBaseUnits
+    ) {}
+
+    public record LastCustomerRxDto(
+            Long customerId,
+            String customerName,
+            @Nullable String sourceInvoiceNumber,
+            @Nullable Instant sourceFinalizedAt,
+            ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
+            List<LastRxLineDto> lines
     ) {}
 }

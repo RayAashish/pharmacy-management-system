@@ -4,7 +4,9 @@ import {
   Download,
   FileSpreadsheet,
   History,
+  Plus,
   Printer,
+  RotateCcw,
   Search,
   ShieldAlert,
   X,
@@ -18,26 +20,31 @@ import {
   ControlledDrugEntryDto,
   DrugSchedule,
   SalesBillDto,
+  SalesReturnDto,
   StoreSettingsDto,
   UserRole,
 } from '../types';
 import { ReceiptPreviewModal } from './ReceiptPreviewModal';
+import { ReturnReceiptModal } from './ReturnReceiptModal';
+import { SalesReturnModal } from './SalesReturnModal';
 import { formatDualDate } from '../utils/dateCalendar';
 import { formatMoney, formatScheduleBadge } from '../utils/formatters';
 
 interface SalesComplianceViewProps {
   storeSettings: StoreSettingsDto;
   userRole: UserRole;
+  onReturnCompleted?: () => void;
 }
 
 export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
   storeSettings,
   userRole,
+  onReturnCompleted,
 }) => {
   const currency = storeSettings.currencySymbol || '$';
   const canSupervise = userRole === 'ADMIN' || userRole === 'PHARMACIST';
 
-  const [tab, setTab] = useState<'invoices' | 'controlled' | 'audit'>('invoices');
+  const [tab, setTab] = useState<'invoices' | 'returns' | 'controlled' | 'audit'>('invoices');
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
 
   // Invoices state
@@ -47,6 +54,15 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
   const [previewBill, setPreviewBill] = useState<SalesBillDto | null>(null);
   const [voidTarget, setVoidTarget] = useState<SalesBillDto | null>(null);
   const [voidReason, setVoidReason] = useState('');
+
+  // Returns state
+  const [returnSearch, setReturnSearch] = useState('');
+  const [returns, setReturns] = useState<SalesReturnDto[]>([]);
+  const [returnModalTarget, setReturnModalTarget] = useState<{ open: boolean; bill: SalesBillDto | null }>({
+    open: false,
+    bill: null,
+  });
+  const [previewReturn, setPreviewReturn] = useState<SalesReturnDto | null>(null);
 
   // Controlled Register state
   const [ctrlSearch, setCtrlSearch] = useState('');
@@ -71,6 +87,18 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
       });
     }
   }, [billStatus, billSearch]);
+
+  const loadReturns = useCallback(async () => {
+    try {
+      const list = await pharmaApi.listSalesReturns(returnSearch.trim());
+      setReturns(list);
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to load sales returns',
+      });
+    }
+  }, [returnSearch]);
 
   const loadControlled = useCallback(async () => {
     try {
@@ -103,9 +131,10 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
 
   useEffect(() => {
     if (tab === 'invoices') void loadBills();
+    else if (tab === 'returns') void loadReturns();
     else if (tab === 'controlled') void loadControlled();
     else void loadAudit();
-  }, [tab, loadBills, loadControlled, loadAudit]);
+  }, [tab, loadBills, loadReturns, loadControlled, loadAudit]);
 
   const handleVoidSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,6 +148,7 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
       setVoidTarget(null);
       setVoidReason('');
       await loadBills();
+      onReturnCompleted?.();
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -146,7 +176,7 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
 
       {/* Sub-Tabs */}
       <div className="bg-white border border-[#E2E8F0] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setTab('invoices')}
@@ -158,6 +188,18 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>Sales History</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('returns')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium cursor-pointer ${
+              tab === 'returns'
+                ? 'bg-[#0F766E] text-white'
+                : 'text-[#475569] hover:bg-[#F8FAFC]'
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Sales Returns & Credit Notes</span>
           </button>
           <button
             type="button"
@@ -198,7 +240,7 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
                 type="text"
                 value={billSearch}
                 onChange={(e) => setBillSearch(e.target.value)}
-                placeholder="Search invoice #, patient, phone, terminal..."
+                placeholder="Search invoice #, patient, phone, counter..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#CBD5E1] rounded bg-white focus:outline-none focus:border-[#0F766E]"
               />
             </div>
@@ -220,7 +262,7 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
                   <th className="py-2 px-3">Invoice #</th>
                   <th className="py-2 px-2">Date / BS</th>
                   <th className="py-2 px-2">Customer / Patient</th>
-                  <th className="py-2 px-2">Terminal / Staff</th>
+                  <th className="py-2 px-2">Counter / Staff</th>
                   <th className="py-2 px-2 text-right">Items</th>
                   <th className="py-2 px-2 text-right">Grand Total</th>
                   <th className="py-2 px-2">Status</th>
@@ -230,10 +272,17 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
               <tbody className="divide-y divide-[#E2E8F0]">
                 {bills.map((b) => {
                   const dt = formatDualDate(b.finalizedAt ?? b.createdAt, storeSettings.calendarMode);
+                  const hasReturnable = b.items.some((i) => i.remainingReturnableBaseUnits > 0);
+                  const hasReturned = b.items.some((i) => i.returnedBaseUnits > 0);
                   return (
                     <tr key={b.id} className="hover:bg-[#F8FAFC]">
                       <td className="py-2.5 px-3 font-mono-num font-semibold text-[#0F172A]">
-                        {b.invoiceNumber}
+                        <div>{b.invoiceNumber}</div>
+                        {hasReturned && (
+                          <div className="text-[10px] font-sans font-medium text-[#B45309]">
+                            Partial/Full Returns Recorded
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-2 font-mono-num text-[#475569]">
                         <div>{dt.primary}</div>
@@ -246,7 +295,7 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
                         )}
                       </td>
                       <td className="py-2.5 px-2 font-mono-num text-[#475569]">
-                        {b.terminalCode} · {b.cashierUsername}
+                        {b.terminalDisplayName || b.terminalCode} · {b.cashierUsername}
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono-num">{b.items.length}</td>
                       <td className="py-2.5 px-2 text-right font-mono-num font-semibold text-[#0F172A]">
@@ -272,7 +321,17 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
                           <Printer className="w-3 h-3 text-[#0F766E]" />
                           <span>Receipt</span>
                         </button>
-                        {canSupervise && b.status === 'FINALIZED' && (
+                        {b.status === 'FINALIZED' && hasReturnable && (
+                          <button
+                            type="button"
+                            onClick={() => setReturnModalTarget({ open: true, bill: b })}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[11px] font-medium text-[#B45309] cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Return</span>
+                          </button>
+                        )}
+                        {canSupervise && b.status === 'FINALIZED' && !hasReturned && (
                           <button
                             type="button"
                             onClick={() => setVoidTarget(b)}
@@ -292,7 +351,119 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: CONTROLLED DRUG REGISTER */}
+      {/* TAB 2: SALES RETURNS & CREDIT NOTES */}
+      {tab === 'returns' && (
+        <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+          <div className="p-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-2.5" />
+              <input
+                type="text"
+                value={returnSearch}
+                onChange={(e) => setReturnSearch(e.target.value)}
+                placeholder="Search SRN #, original invoice #, patient, counter..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#CBD5E1] rounded bg-white focus:outline-none focus:border-[#0F766E]"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setReturnModalTarget({ open: true, bill: null })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Walk-In / Unbilled Return</span>
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                  <th className="py-2 px-3">Return #</th>
+                  <th className="py-2 px-2">Original Invoice</th>
+                  <th className="py-2 px-2">Customer & Reason</th>
+                  <th className="py-2 px-2">Items & Stock Disposition</th>
+                  <th className="py-2 px-2">Counter / Staff</th>
+                  <th className="py-2 px-2 text-right">Net Refund</th>
+                  <th className="py-2 px-3 text-right">Slip</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0]">
+                {returns.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-[#64748B]">
+                      No sales returns recorded yet. Click <strong>Return</strong> on a finalized invoice or use <strong>Walk-In / Unbilled Return</strong>.
+                    </td>
+                  </tr>
+                ) : (
+                  returns.map((ret) => {
+                    const dt = formatDualDate(ret.createdAt, storeSettings.calendarMode);
+                    return (
+                      <tr key={ret.id} className="hover:bg-[#F8FAFC]">
+                        <td className="py-2.5 px-3 font-mono-num">
+                          <div className="font-semibold text-[#0F766E]">{ret.returnNumber}</div>
+                          <div className="text-[10px] text-[#64748B]">{dt.primary}</div>
+                        </td>
+                        <td className="py-2.5 px-2 font-mono-num text-[#0F172A]">
+                          {ret.originalInvoiceNumber ?? 'Walk-in'}
+                        </td>
+                        <td className="py-2.5 px-2">
+                          <div className="font-medium text-[#0F172A]">{ret.customerName}</div>
+                          <div className="text-[10px] text-[#475569]">{ret.returnReason}</div>
+                        </td>
+                        <td className="py-2.5 px-2 space-y-1">
+                          {ret.items.map((item) => (
+                            <div key={item.id} className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-[#0F172A]">
+                                {item.brandName} ({item.unitsDisplay})
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
+                                  item.stockDisposition === 'RESELLABLE_TO_BATCH'
+                                    ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                                    : 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                                }`}
+                              >
+                                {item.stockDisposition === 'RESELLABLE_TO_BATCH'
+                                  ? 'Restored'
+                                  : item.stockDisposition.replace('QUARANTINE_', 'Quarantine ')}
+                              </span>
+                            </div>
+                          ))}
+                        </td>
+                        <td className="py-2.5 px-2 font-mono-num text-[#475569]">
+                          {ret.terminalDisplayName} · {ret.processedByUsername}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono-num">
+                          <div className="font-semibold text-[#0F172A]">
+                            {formatMoney(ret.netRefundAmount, currency)}
+                          </div>
+                          <div className="text-[10px] text-[#64748B]">
+                            {ret.refundMode.replace(/_/g, ' ')}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewReturn(ret)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3 text-[#0F766E]" />
+                            <span>Print Slip</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: CONTROLLED DRUG REGISTER */}
       {tab === 'controlled' && (
         <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
           <div className="p-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
@@ -323,6 +494,7 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
               >
                 <option value="">All Status</option>
                 <option value="DISPENSED">Dispensed</option>
+                <option value="RETURNED">Returned</option>
                 <option value="VOIDED">Voided</option>
               </select>
             </div>
@@ -343,12 +515,12 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                  <th className="py-2 px-3">Date / Invoice</th>
+                  <th className="py-2 px-3">Date / Ref #</th>
                   <th className="py-2 px-2">Controlled Medicine</th>
                   <th className="py-2 px-2">Batch / Qty</th>
                   <th className="py-2 px-2">Patient Identification</th>
                   <th className="py-2 px-2">Prescriber & Reg.</th>
-                  <th className="py-2 px-2">Dispensed By</th>
+                  <th className="py-2 px-2">Staff</th>
                   <th className="py-2 px-3">Status</th>
                 </tr>
               </thead>
@@ -401,7 +573,9 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
                           className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
                             c.status === 'VOIDED'
                               ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
-                              : 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                              : c.status === 'RETURNED'
+                                ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                                : 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
                           }`}
                         >
                           {c.status}
@@ -416,7 +590,7 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
         </div>
       )}
 
-      {/* TAB 3: IMMUTABLE AUDIT TRAIL */}
+      {/* TAB 4: IMMUTABLE AUDIT TRAIL */}
       {tab === 'audit' && canSupervise && (
         <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
           <div className="p-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center gap-2">
@@ -438,6 +612,13 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
               <option value="">All Actions</option>
               <option value="BILL_FINALIZED">Bill Finalized</option>
               <option value="BILL_VOIDED">Bill Voided</option>
+              <option value="SALES_RETURN">Sales Return</option>
+              <option value="QUARANTINE_LOGGED">Quarantine Logged</option>
+              <option value="SUPPLIER_RETURN">Supplier Return (PRN)</option>
+              <option value="CUSTOMER_CREDIT_REPAYMENT">Khata Repayment</option>
+              <option value="SHIFT_OPENED">Shift Opened</option>
+              <option value="SHIFT_CLOSED">Shift Closed (Z-Report)</option>
+              <option value="TERMINAL_UPDATED">Terminal Updated</option>
               <option value="STOCK_ADJUSTED">Stock Adjusted</option>
               <option value="PURCHASE_ADDED">Purchase Added</option>
               <option value="SETTINGS_UPDATED">Settings Updated</option>
@@ -544,8 +725,33 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
         </div>
       )}
 
+      {returnModalTarget.open && (
+        <SalesReturnModal
+          bill={returnModalTarget.bill}
+          storeSettings={storeSettings}
+          onClose={() => setReturnModalTarget({ open: false, bill: null })}
+          onCreated={(created) => {
+            setReturnModalTarget({ open: false, bill: null });
+            setPreviewReturn(created);
+            setFeedback({
+              kind: 'success',
+              text: `Sales Return ${created.returnNumber} recorded (Net refund ${formatMoney(
+                created.netRefundAmount,
+                currency
+              )} via ${created.refundMode}).`,
+            });
+            void loadBills();
+            void loadReturns();
+            onReturnCompleted?.();
+          }}
+        />
+      )}
+
       {previewBill && (
         <ReceiptPreviewModal bill={previewBill} onClose={() => setPreviewBill(null)} />
+      )}
+      {previewReturn && (
+        <ReturnReceiptModal salesReturn={previewReturn} onClose={() => setPreviewReturn(null)} />
       )}
     </div>
   );
