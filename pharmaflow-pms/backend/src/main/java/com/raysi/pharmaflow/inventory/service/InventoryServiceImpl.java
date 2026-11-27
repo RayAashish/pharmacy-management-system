@@ -1,0 +1,707 @@
+package com.raysi.pharmaflow.inventory.service;
+
+import com.raysi.pharmaflow.inventory.model.ExpiryStatus;
+import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
+import com.raysi.pharmaflow.inventory.model.PurchaseInvoice;
+import com.raysi.pharmaflow.inventory.repository.PurchaseInvoiceRepository;
+import com.raysi.pharmaflow.inventory.model.PurchaseItem;
+import com.raysi.pharmaflow.inventory.model.SellUnitMode;
+import com.raysi.pharmaflow.inventory.model.StockAdjustment;
+import com.raysi.pharmaflow.inventory.repository.StockAdjustmentRepository;
+import com.raysi.pharmaflow.inventory.model.StockBatch;
+import com.raysi.pharmaflow.inventory.repository.StockBatchRepository;
+import com.raysi.pharmaflow.inventory.model.StockFilter;
+import com.raysi.pharmaflow.inventory.model.Supplier;
+import com.raysi.pharmaflow.inventory.repository.SupplierRepository;
+
+import com.raysi.pharmaflow.catalog.dto.CatalogDtos;
+import com.raysi.pharmaflow.catalog.service.CatalogService;
+import com.raysi.pharmaflow.catalog.model.DosageForm;
+import com.raysi.pharmaflow.catalog.model.UnitType;
+import com.raysi.pharmaflow.common.event.AuditLogEvent;
+import com.raysi.pharmaflow.common.exception.BusinessRuleException;
+import com.raysi.pharmaflow.common.exception.ConcurrencyConflictException;
+import com.raysi.pharmaflow.common.exception.InsufficientStockException;
+import com.raysi.pharmaflow.common.exception.NotFoundException;
+import com.raysi.pharmaflow.common.security.SecurityUtils;
+import org.jspecify.annotations.Nullable;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+@Service
+public class InventoryServiceImpl implements InventoryService {
+
+    private static final BigDecimal HUNDRED = new BigDecimal("100");
+    private static final int MAX_PURCHASE_OPTIMISTIC_RETRIES = 4;
+
+    private final CatalogService catalogService;
+    private final SupplierRepository supplierRepository;
+    private final StockBatchRepository stockBatchRepository;
+    private final PurchaseInvoiceRepository purchaseInvoiceRepository;
+    private final StockAdjustmentRepository stockAdjustmentRepository;
+    private final ApplicationEventPublisher eventPublisher;
+    private final TransactionTemplate transactionTemplate;
+
+    public InventoryServiceImpl(
+            CatalogService catalogService,
+            SupplierRepository supplierRepository,
+            StockBatchRepository stockBatchRepository,
+            PurchaseInvoiceRepository purchaseInvoiceRepository,
+            StockAdjustmentRepository stockAdjustmentRepository,
+            ApplicationEventPublisher eventPublisher,
+            TransactionTemplate transactionTemplate
+    ) {
+        this.catalogService = catalogService;
+        this.supplierRepository = supplierRepository;
+        this.stockBatchRepository = stockBatchRepository;
+        this.purchaseInvoiceRepository = purchaseInvoiceRepository;
+        this.stockAdjustmentRepository = stockAdjustmentRepository;
+        this.eventPublisher = eventPublisher;
+        this.transactionTemplate = transactionTemplate;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryDtos.PosSearchItemDto> searchPosCatalog(@Nullable String q) {
+        List<CatalogDtos.MedicineItemDto> medicines = catalogService.searchMedicines(q, null, null, false);
+        if (medicines.isEmpty()) {
+            return List.of();
+        }
+        List<Long> itemIds = medicines.stream().map(CatalogDtos.MedicineItemDto::id).toList();
+        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository.findByItemIdInOrderByExpiryDateAscIdAsc(itemIds)
+                .stream()
+                .collect(Collectors.groupingBy(StockBatch::getItemId));
+
+        LocalDate today = LocalDate.now();
+        return medicines.stream().map(item -> {
+            List<StockBatch> rawBatches = batchesByItem.getOrDefault(item.id(), List.of());
+            List<InventoryDtos.StockBatchDto> validDtos = rawBatches.stream()
+                    .filter(b -> b.getExpiryDate().isAfter(today) && b.getBaseUnitsAvailable() > 0)
+                    .map(b -> toBatchDto(b, item, today))
+                    .toList();
+            long totalAvailable = validDtos.stream().mapToLong(InventoryDtos.StockBatchDto::baseUnitsAvailable).sum();
+            boolean nearExpiryWarning = validDtos.stream()
+                    .anyMatch(b -> b.expiryStatus() == ExpiryStatus.NEAR_EXPIRY);
+            return new InventoryDtos.PosSearchItemDto(
+                    item,
+                    totalAvailable,
+                    InventoryService.formatStockDisplay(totalAvailable, item.unitsPerPack(), item.dosageForm(), item.unitType()),
+                    nearExpiryWarning,
+                    validDtos
+            );
+        }).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryDtos.InventoryItemSummaryDto> listInventory(
+            @Nullable String q,
+            @Nullable StockFilter filter,
+            @Nullable DosageForm dosageForm
+    ) {
+        List<CatalogDtos.MedicineItemDto> medicines = catalogService.searchMedicines(q, dosageForm, null, false);
+        if (medicines.isEmpty()) {
+            return List.of();
+        }
+        List<Long> itemIds = medicines.stream().map(CatalogDtos.MedicineItemDto::id).toList();
+        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository.findByItemIdInOrderByExpiryDateAscIdAsc(itemIds)
+                .stream()
+                .collect(Collectors.groupingBy(StockBatch::getItemId));
+
+        LocalDate today = LocalDate.now();
+        StockFilter effectiveFilter = filter != null ? filter : StockFilter.ALL;
+
+        List<InventoryDtos.InventoryItemSummaryDto> summaries = new ArrayList<>();
+        for (CatalogDtos.MedicineItemDto item : medicines) {
+            List<InventoryDtos.StockBatchDto> batchDtos = batchesByItem.getOrDefault(item.id(), List.of())
+                    .stream()
+                    .map(b -> toBatchDto(b, item, today))
+                    .toList();
+
+            long totalAvailable = batchDtos.stream()
+                    .filter(b -> b.expiryStatus() != ExpiryStatus.EXPIRED)
+                    .mapToLong(InventoryDtos.StockBatchDto::baseUnitsAvailable)
+                    .sum();
+            long totalExpired = batchDtos.stream()
+                    .filter(b -> b.expiryStatus() == ExpiryStatus.EXPIRED)
+                    .mapToLong(InventoryDtos.StockBatchDto::baseUnitsAvailable)
+                    .sum();
+            int nearExpiryCount = (int) batchDtos.stream()
+                    .filter(b -> b.expiryStatus() == ExpiryStatus.NEAR_EXPIRY && b.baseUnitsAvailable() > 0)
+                    .count();
+            int expiredCount = (int) batchDtos.stream()
+                    .filter(b -> b.expiryStatus() == ExpiryStatus.EXPIRED && b.baseUnitsAvailable() > 0)
+                    .count();
+            boolean lowStock = totalAvailable <= item.reorderLevelBaseUnits();
+
+            boolean matches = switch (effectiveFilter) {
+                case ALL -> true;
+                case LOW_STOCK -> lowStock;
+                case NEAR_EXPIRY -> nearExpiryCount > 0;
+                case EXPIRED -> expiredCount > 0;
+            };
+            if (!matches) {
+                continue;
+            }
+
+            InventoryDtos.StockBatchDto earliestValid = batchDtos.stream()
+                    .filter(b -> b.expiryStatus() != ExpiryStatus.EXPIRED && b.baseUnitsAvailable() > 0)
+                    .findFirst()
+                    .orElse(null);
+
+            summaries.add(new InventoryDtos.InventoryItemSummaryDto(
+                    item,
+                    totalAvailable,
+                    totalExpired,
+                    lowStock,
+                    nearExpiryCount,
+                    expiredCount,
+                    InventoryService.formatStockDisplay(totalAvailable, item.unitsPerPack(), item.dosageForm(), item.unitType()),
+                    earliestValid != null ? earliestValid.expiryDate() : null,
+                    earliestValid != null ? earliestValid.mrpPerPack() : null,
+                    batchDtos
+            ));
+        }
+        return summaries;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryDtos.SupplierDto> listSuppliers() {
+        return supplierRepository.findAllByOrderByNameAsc().stream()
+                .map(this::toSupplierDto)
+                .toList();
+    }
+
+    @Override
+    @Transactional
+    public InventoryDtos.SupplierDto createSupplier(InventoryDtos.CreateSupplierRequest request) {
+        String name = request.name().trim();
+        if (supplierRepository.existsByNameIgnoreCase(name)) {
+            throw new BusinessRuleException("DUPLICATE_SUPPLIER", "Supplier already exists: " + name);
+        }
+        Supplier supplier = new Supplier();
+        supplier.setName(name);
+        supplier.setContactPerson(request.contactPerson() != null ? request.contactPerson().trim() : "");
+        supplier.setPhone(request.phone() != null ? request.phone().trim() : "");
+        supplier.setTaxId(request.taxId() != null ? request.taxId().trim() : "");
+        supplier.setAddress(request.address() != null ? request.address().trim() : "");
+        supplier.setActive(true);
+        supplier.setCreatedAt(Instant.now());
+        return toSupplierDto(supplierRepository.save(supplier));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryDtos.PurchaseInvoiceDto> listPurchaseInvoices() {
+        List<PurchaseInvoice> invoices = purchaseInvoiceRepository.findTop50ByOrderByCreatedAtDesc();
+        if (invoices.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, String> supplierNames = supplierRepository.findAll().stream()
+                .filter(s -> s.getId() != null)
+                .collect(Collectors.toMap(s -> Objects.requireNonNull(s.getId()), Supplier::getName));
+        Set<Long> itemIds = invoices.stream()
+                .flatMap(inv -> inv.getItems().stream())
+                .map(PurchaseItem::getItemId)
+                .collect(Collectors.toSet());
+        Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
+
+        return invoices.stream()
+                .map(inv -> toPurchaseInvoiceDto(inv, supplierNames.getOrDefault(inv.getSupplierId(), "Supplier #" + inv.getSupplierId()), catalogMap))
+                .toList();
+    }
+
+    @Override
+    public InventoryDtos.PurchaseInvoiceDto recordPurchase(InventoryDtos.CreatePurchaseInvoiceRequest request) {
+        for (int attempt = 1; attempt <= MAX_PURCHASE_OPTIMISTIC_RETRIES; attempt++) {
+            try {
+                InventoryDtos.PurchaseInvoiceDto result = transactionTemplate.execute(status -> executeRecordPurchase(request));
+                if (result != null) {
+                    return result;
+                }
+            } catch (ObjectOptimisticLockingFailureException ex) {
+                if (attempt == MAX_PURCHASE_OPTIMISTIC_RETRIES) {
+                    throw new ConcurrencyConflictException("Batch stock was updated concurrently while recording purchase. Please retry.");
+                }
+            }
+        }
+        throw new ConcurrencyConflictException("Unable to record purchase due to concurrent stock updates.");
+    }
+
+    private InventoryDtos.PurchaseInvoiceDto executeRecordPurchase(InventoryDtos.CreatePurchaseInvoiceRequest request) {
+        Supplier supplier = supplierRepository.findById(request.supplierId())
+                .orElseThrow(() -> new NotFoundException("Supplier not found: " + request.supplierId()));
+        if (!supplier.isActive()) {
+            throw new BusinessRuleException("SUPPLIER_INACTIVE", "Supplier is inactive: " + supplier.getName());
+        }
+        String invoiceNo = request.invoiceNumber().trim();
+        if (purchaseInvoiceRepository.existsBySupplierIdAndInvoiceNumberIgnoreCase(request.supplierId(), invoiceNo)) {
+            throw new BusinessRuleException("DUPLICATE_PURCHASE_INVOICE",
+                    "Invoice " + invoiceNo + " already recorded for supplier " + supplier.getName());
+        }
+
+        Set<Long> itemIds = request.items().stream().map(InventoryDtos.CreatePurchaseLineRequest::itemId).collect(Collectors.toSet());
+        Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
+
+        LocalDate today = LocalDate.now();
+        PurchaseInvoice invoice = new PurchaseInvoice();
+        invoice.setSupplierId(request.supplierId());
+        invoice.setInvoiceNumber(invoiceNo);
+        invoice.setInvoiceDate(request.invoiceDate());
+        invoice.setTerminalCode(SecurityUtils.currentTerminalCode());
+        invoice.setEnteredByUsername(SecurityUtils.currentUsername());
+        invoice.setNotes(request.notes() != null ? request.notes().trim() : "");
+        invoice.setCreatedAt(Instant.now());
+
+        BigDecimal subtotal = BigDecimal.ZERO;
+        BigDecimal totalTax = BigDecimal.ZERO;
+
+        for (InventoryDtos.CreatePurchaseLineRequest line : request.items()) {
+            CatalogDtos.MedicineItemDto item = catalogMap.get(line.itemId());
+            if (item == null) {
+                throw new NotFoundException("Medicine item not found: " + line.itemId());
+            }
+            if (!line.expiryDate().isAfter(today)) {
+                throw new BusinessRuleException("EXPIRED_PURCHASE_BATCH",
+                        "Batch " + line.batchNumber() + " for " + item.brandName() + " is expired and cannot be received.");
+            }
+            long totalPacks = (long) line.packsQuantity() + line.freePacksQuantity();
+            if (totalPacks <= 0) {
+                throw new BusinessRuleException("INVALID_PURCHASE_QTY",
+                        "Total packs (paid + free) must be at least 1 for " + item.brandName());
+            }
+            long baseUnitsAdded = totalPacks * item.unitsPerPack();
+            String normalizedBatchNo = line.batchNumber().trim().toUpperCase();
+
+            StockBatch batch = stockBatchRepository.findByItemIdAndBatchNumberIgnoreCase(item.id(), normalizedBatchNo)
+                    .orElseGet(StockBatch::new);
+            boolean isNewBatch = batch.getId() == null;
+            if (isNewBatch) {
+                batch.setItemId(item.id());
+                batch.setBatchNumber(normalizedBatchNo);
+                batch.setCreatedAt(Instant.now());
+            }
+            batch.setExpiryDate(line.expiryDate());
+            batch.setMrpPerPack(line.mrpPerPack().setScale(2, RoundingMode.HALF_UP));
+            batch.setPurchaseRatePerPack(line.purchaseRatePerPack().setScale(2, RoundingMode.HALF_UP));
+            batch.setUnitsPerPackSnapshot(item.unitsPerPack());
+            batch.setBaseUnitsAvailable(batch.getBaseUnitsAvailable() + baseUnitsAdded);
+            batch.setInitialBaseUnits(batch.getInitialBaseUnits() + baseUnitsAdded);
+            batch.setUpdatedAt(Instant.now());
+
+            StockBatch savedBatch = stockBatchRepository.saveAndFlush(batch);
+
+            BigDecimal lineCost = line.purchaseRatePerPack()
+                    .multiply(BigDecimal.valueOf(line.packsQuantity()))
+                    .setScale(2, RoundingMode.HALF_UP);
+            BigDecimal lineTax = lineCost.multiply(item.taxRatePercent())
+                    .divide(HUNDRED, 2, RoundingMode.HALF_UP);
+            BigDecimal lineTotal = lineCost.add(lineTax);
+
+            subtotal = subtotal.add(lineCost);
+            totalTax = totalTax.add(lineTax);
+
+            PurchaseItem pItem = new PurchaseItem();
+            pItem.setItemId(item.id());
+            pItem.setBatchId(Objects.requireNonNull(savedBatch.getId()));
+            pItem.setBatchNumber(normalizedBatchNo);
+            pItem.setExpiryDate(line.expiryDate());
+            pItem.setPacksQuantity(line.packsQuantity());
+            pItem.setFreePacksQuantity(line.freePacksQuantity());
+            pItem.setUnitsPerPack(item.unitsPerPack());
+            pItem.setBaseUnitsAdded(baseUnitsAdded);
+            pItem.setPurchaseRatePerPack(savedBatch.getPurchaseRatePerPack());
+            pItem.setMrpPerPack(savedBatch.getMrpPerPack());
+            pItem.setTaxRatePercent(item.taxRatePercent());
+            pItem.setLineTotal(lineTotal);
+            invoice.addItem(pItem);
+        }
+
+        invoice.setSubtotal(subtotal.setScale(2, RoundingMode.HALF_UP));
+        invoice.setTaxAmount(totalTax.setScale(2, RoundingMode.HALF_UP));
+        invoice.setTotalAmount(subtotal.add(totalTax).setScale(2, RoundingMode.HALF_UP));
+
+        PurchaseInvoice savedInvoice = purchaseInvoiceRepository.saveAndFlush(invoice);
+        InventoryDtos.PurchaseInvoiceDto dto = toPurchaseInvoiceDto(savedInvoice, supplier.getName(), catalogMap);
+
+        eventPublisher.publishEvent(new AuditLogEvent(
+                AuditLogEvent.AuditActionType.PURCHASE_ADDED,
+                "PurchaseInvoice",
+                String.valueOf(savedInvoice.getId()),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Recorded purchase invoice " + savedInvoice.getInvoiceNumber() + " from " + supplier.getName()
+                        + " (" + savedInvoice.getItems().size() + " lines, total " + savedInvoice.getTotalAmount() + ")",
+                null,
+                dto
+        ));
+
+        return dto;
+    }
+
+    @Override
+    @Transactional
+    public InventoryDtos.StockAdjustmentDto adjustStock(InventoryDtos.StockAdjustmentRequest request) {
+        if (request.deltaBaseUnits() == 0) {
+            throw new BusinessRuleException("ZERO_ADJUSTMENT", "Adjustment quantity cannot be zero");
+        }
+        StockBatch batch = stockBatchRepository.findById(request.batchId())
+                .orElseThrow(() -> new NotFoundException("Stock batch not found: " + request.batchId()));
+        CatalogDtos.MedicineItemDto item = catalogService.getMedicine(batch.getItemId());
+
+        long previous = batch.getBaseUnitsAvailable();
+        long updated = previous + request.deltaBaseUnits();
+        if (updated < 0) {
+            throw new BusinessRuleException("NEGATIVE_STOCK_FORBIDDEN",
+                    "Adjustment would result in negative stock (available: " + previous + ", delta: " + request.deltaBaseUnits() + ")");
+        }
+
+        Map<String, Object> beforeSnapshot = Map.of(
+                "batchId", Objects.requireNonNull(batch.getId()),
+                "batchNumber", batch.getBatchNumber(),
+                "baseUnitsAvailable", previous
+        );
+
+        batch.setBaseUnitsAvailable(updated);
+        batch.setUpdatedAt(Instant.now());
+        stockBatchRepository.saveAndFlush(batch);
+
+        StockAdjustment adj = new StockAdjustment();
+        adj.setBatchId(Objects.requireNonNull(batch.getId()));
+        adj.setItemId(batch.getItemId());
+        adj.setDeltaBaseUnits(request.deltaBaseUnits());
+        adj.setPreviousBaseUnits(previous);
+        adj.setNewBaseUnits(updated);
+        adj.setAdjustmentType(request.adjustmentType());
+        adj.setReason(request.reason().trim());
+        adj.setAdjustedBy(SecurityUtils.currentUsername());
+        adj.setTerminalCode(SecurityUtils.currentTerminalCode());
+        adj.setCreatedAt(Instant.now());
+
+        StockAdjustment savedAdj = stockAdjustmentRepository.save(adj);
+
+        Map<String, Object> afterSnapshot = Map.of(
+                "batchId", Objects.requireNonNull(batch.getId()),
+                "batchNumber", batch.getBatchNumber(),
+                "baseUnitsAvailable", updated,
+                "adjustmentType", savedAdj.getAdjustmentType().name(),
+                "reason", savedAdj.getReason()
+        );
+
+        eventPublisher.publishEvent(new AuditLogEvent(
+                AuditLogEvent.AuditActionType.STOCK_ADJUSTED,
+                "StockBatch",
+                String.valueOf(batch.getId()),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Adjusted stock for " + item.brandName() + " [" + batch.getBatchNumber() + "] by "
+                        + request.deltaBaseUnits() + " (" + request.adjustmentType() + ")",
+                beforeSnapshot,
+                afterSnapshot
+        ));
+
+        return toAdjustmentDto(savedAdj, item.brandName(), batch.getBatchNumber());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InventoryDtos.StockAdjustmentDto> listAdjustments() {
+        List<StockAdjustment> adjustments = stockAdjustmentRepository.findTop100ByOrderByCreatedAtDesc();
+        if (adjustments.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> itemIds = adjustments.stream().map(StockAdjustment::getItemId).collect(Collectors.toSet());
+        Set<Long> batchIds = adjustments.stream().map(StockAdjustment::getBatchId).collect(Collectors.toSet());
+        Map<Long, CatalogDtos.MedicineItemDto> items = catalogService.getMedicinesByIds(itemIds);
+        Map<Long, String> batchNumbers = stockBatchRepository.findAllById(batchIds).stream()
+                .filter(b -> b.getId() != null)
+                .collect(Collectors.toMap(b -> Objects.requireNonNull(b.getId()), StockBatch::getBatchNumber));
+
+        return adjustments.stream()
+                .map(adj -> toAdjustmentDto(
+                        adj,
+                        items.containsKey(adj.getItemId()) ? items.get(adj.getItemId()).brandName() : "Item #" + adj.getItemId(),
+                        batchNumbers.getOrDefault(adj.getBatchId(), "Batch #" + adj.getBatchId())
+                ))
+                .toList();
+    }
+
+    @Override
+    @Transactional
+    public List<InventoryDtos.AllocatedBatchSlice> allocateForSale(List<InventoryDtos.BatchAllocationRequest> requests) {
+        if (requests.isEmpty()) {
+            throw new BusinessRuleException("EMPTY_ALLOCATION", "At least one line item is required");
+        }
+        Set<Long> itemIds = requests.stream().map(InventoryDtos.BatchAllocationRequest::itemId).collect(Collectors.toSet());
+        Map<Long, CatalogDtos.MedicineItemDto> items = catalogService.getMedicinesByIds(itemIds);
+        Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository.findByItemIdInOrderByExpiryDateAscIdAsc(itemIds)
+                .stream()
+                .collect(Collectors.groupingBy(
+                        StockBatch::getItemId,
+                        LinkedHashMap::new,
+                        Collectors.toList()
+                ));
+
+        LocalDate today = LocalDate.now();
+        List<InventoryDtos.AllocatedBatchSlice> slices = new ArrayList<>();
+        List<StockBatch> touchedBatches = new ArrayList<>();
+
+        for (InventoryDtos.BatchAllocationRequest req : requests) {
+            CatalogDtos.MedicineItemDto item = items.get(req.itemId());
+            if (item == null || !item.active()) {
+                throw new NotFoundException("Active medicine not found: " + req.itemId());
+            }
+            if (req.quantity() <= 0) {
+                throw new BusinessRuleException("INVALID_QUANTITY", "Quantity must be positive for " + item.brandName());
+            }
+            long neededBaseUnits = req.sellUnitMode() == SellUnitMode.PACK
+                    ? (long) req.quantity() * item.unitsPerPack()
+                    : req.quantity();
+
+            List<StockBatch> itemBatches = batchesByItem.getOrDefault(req.itemId(), List.of());
+            itemBatches.sort(Comparator.comparing(StockBatch::getExpiryDate).thenComparing(b -> Objects.requireNonNull(b.getId())));
+
+            if (req.requestedBatchId() != null) {
+                StockBatch manualBatch = itemBatches.stream()
+                        .filter(b -> Objects.equals(b.getId(), req.requestedBatchId()))
+                        .findFirst()
+                        .orElseThrow(() -> new BusinessRuleException("INVALID_BATCH",
+                                "Batch #" + req.requestedBatchId() + " does not belong to " + item.brandName()));
+
+                if (!manualBatch.getExpiryDate().isAfter(today)) {
+                    throw new BusinessRuleException("BATCH_EXPIRED",
+                            "Batch " + manualBatch.getBatchNumber() + " of " + item.brandName() + " is expired (" + manualBatch.getExpiryDate() + ") and blocked.");
+                }
+                if (manualBatch.getBaseUnitsAvailable() < neededBaseUnits) {
+                    throw new InsufficientStockException(
+                            "Insufficient stock in batch " + manualBatch.getBatchNumber() + " for " + item.brandName()
+                                    + ": requested " + neededBaseUnits + " units, available " + manualBatch.getBaseUnitsAvailable()
+                    );
+                }
+                manualBatch.setBaseUnitsAvailable(manualBatch.getBaseUnitsAvailable() - neededBaseUnits);
+                manualBatch.setUpdatedAt(Instant.now());
+                touchedBatches.add(manualBatch);
+
+                slices.add(new InventoryDtos.AllocatedBatchSlice(
+                        req.requestIndex(),
+                        item.id(),
+                        Objects.requireNonNull(manualBatch.getId()),
+                        req.requestedBatchId(),
+                        manualBatch.getBatchNumber(),
+                        manualBatch.getExpiryDate(),
+                        neededBaseUnits,
+                        item.unitsPerPack(),
+                        manualBatch.getMrpPerPack(),
+                        req.sellUnitMode(),
+                        req.quantity()
+                ));
+            } else {
+                List<StockBatch> validBatches = itemBatches.stream()
+                        .filter(b -> b.getExpiryDate().isAfter(today) && b.getBaseUnitsAvailable() > 0)
+                        .toList();
+
+                long totalAvailable = validBatches.stream().mapToLong(StockBatch::getBaseUnitsAvailable).sum();
+                if (totalAvailable < neededBaseUnits) {
+                    throw new InsufficientStockException(
+                            "Insufficient non-expired stock for " + item.brandName()
+                                    + ": requested " + neededBaseUnits + " units, available " + totalAvailable
+                    );
+                }
+
+                long remaining = neededBaseUnits;
+                for (StockBatch batch : validBatches) {
+                    if (remaining == 0) {
+                        break;
+                    }
+                    long available = batch.getBaseUnitsAvailable();
+                    if (available <= 0) {
+                        continue;
+                    }
+                    long take = Math.min(remaining, available);
+                    batch.setBaseUnitsAvailable(available - take);
+                    batch.setUpdatedAt(Instant.now());
+                    touchedBatches.add(batch);
+                    remaining -= take;
+
+                    SellUnitMode effectiveMode;
+                    int effectiveQty;
+                    if (req.sellUnitMode() == SellUnitMode.PACK && take % item.unitsPerPack() == 0) {
+                        effectiveMode = SellUnitMode.PACK;
+                        effectiveQty = (int) (take / item.unitsPerPack());
+                    } else {
+                        effectiveMode = SellUnitMode.BASE_UNIT;
+                        effectiveQty = (int) take;
+                    }
+
+                    slices.add(new InventoryDtos.AllocatedBatchSlice(
+                            req.requestIndex(),
+                            item.id(),
+                            Objects.requireNonNull(batch.getId()),
+                            null,
+                            batch.getBatchNumber(),
+                            batch.getExpiryDate(),
+                            take,
+                            item.unitsPerPack(),
+                            batch.getMrpPerPack(),
+                            effectiveMode,
+                            effectiveQty
+                    ));
+                }
+            }
+        }
+
+        if (!touchedBatches.isEmpty()) {
+            stockBatchRepository.saveAllAndFlush(touchedBatches);
+        }
+        return slices;
+    }
+
+    @Override
+    @Transactional
+    public void restoreStockForVoid(List<InventoryDtos.BatchRestoreRequest> restores) {
+        if (restores.isEmpty()) {
+            return;
+        }
+        Map<Long, Long> restoreTotals = new LinkedHashMap<>();
+        for (InventoryDtos.BatchRestoreRequest r : restores) {
+            restoreTotals.merge(r.batchId(), r.baseUnitsToRestore(), Long::sum);
+        }
+        List<StockBatch> batches = stockBatchRepository.findAllById(restoreTotals.keySet());
+        Map<Long, StockBatch> batchMap = batches.stream()
+                .filter(b -> b.getId() != null)
+                .collect(Collectors.toMap(b -> Objects.requireNonNull(b.getId()), b -> b));
+
+        for (Map.Entry<Long, Long> entry : restoreTotals.entrySet()) {
+            StockBatch batch = batchMap.get(entry.getKey());
+            if (batch == null) {
+                throw new NotFoundException("Batch not found for void restoration: " + entry.getKey());
+            }
+            batch.setBaseUnitsAvailable(batch.getBaseUnitsAvailable() + entry.getValue());
+            batch.setUpdatedAt(Instant.now());
+        }
+        stockBatchRepository.saveAllAndFlush(batches);
+    }
+
+    private InventoryDtos.StockBatchDto toBatchDto(StockBatch b, CatalogDtos.MedicineItemDto item, LocalDate today) {
+        long daysToExpiry = ChronoUnit.DAYS.between(today, b.getExpiryDate());
+        ExpiryStatus status;
+        if (!b.getExpiryDate().isAfter(today)) {
+            status = ExpiryStatus.EXPIRED;
+        } else if (daysToExpiry <= 30) {
+            status = ExpiryStatus.NEAR_EXPIRY;
+        } else {
+            status = ExpiryStatus.OK;
+        }
+        return new InventoryDtos.StockBatchDto(
+                Objects.requireNonNull(b.getId()),
+                b.getItemId(),
+                b.getBatchNumber(),
+                b.getExpiryDate(),
+                status,
+                daysToExpiry,
+                b.getMrpPerPack(),
+                b.getPurchaseRatePerPack(),
+                b.getBaseUnitsAvailable(),
+                b.getInitialBaseUnits(),
+                b.getUnitsPerPackSnapshot(),
+                InventoryService.formatStockDisplay(b.getBaseUnitsAvailable(), item.unitsPerPack(), item.dosageForm(), item.unitType()),
+                b.getVersion()
+        );
+    }
+
+    private InventoryDtos.SupplierDto toSupplierDto(Supplier s) {
+        return new InventoryDtos.SupplierDto(
+                Objects.requireNonNull(s.getId()),
+                s.getName(),
+                s.getContactPerson(),
+                s.getPhone(),
+                s.getTaxId(),
+                s.getAddress(),
+                s.isActive(),
+                s.getCreatedAt()
+        );
+    }
+
+    private InventoryDtos.PurchaseInvoiceDto toPurchaseInvoiceDto(
+            PurchaseInvoice inv,
+            String supplierName,
+            Map<Long, CatalogDtos.MedicineItemDto> catalogMap
+    ) {
+        List<InventoryDtos.PurchaseItemDto> itemDtos = inv.getItems().stream().map(pi -> {
+            CatalogDtos.MedicineItemDto med = catalogMap.get(pi.getItemId());
+            return new InventoryDtos.PurchaseItemDto(
+                    Objects.requireNonNull(pi.getId()),
+                    pi.getItemId(),
+                    med != null ? med.brandName() : "Item #" + pi.getItemId(),
+                    med != null ? med.genericSalt() : "",
+                    pi.getBatchId(),
+                    pi.getBatchNumber(),
+                    pi.getExpiryDate(),
+                    pi.getPacksQuantity(),
+                    pi.getFreePacksQuantity(),
+                    pi.getUnitsPerPack(),
+                    pi.getBaseUnitsAdded(),
+                    pi.getPurchaseRatePerPack(),
+                    pi.getMrpPerPack(),
+                    pi.getTaxRatePercent(),
+                    pi.getLineTotal()
+            );
+        }).toList();
+
+        return new InventoryDtos.PurchaseInvoiceDto(
+                Objects.requireNonNull(inv.getId()),
+                inv.getSupplierId(),
+                supplierName,
+                inv.getInvoiceNumber(),
+                inv.getInvoiceDate(),
+                inv.getTerminalCode(),
+                inv.getEnteredByUsername(),
+                inv.getNotes(),
+                inv.getSubtotal(),
+                inv.getTaxAmount(),
+                inv.getTotalAmount(),
+                inv.getCreatedAt(),
+                itemDtos
+        );
+    }
+
+    private InventoryDtos.StockAdjustmentDto toAdjustmentDto(
+            StockAdjustment adj,
+            String itemBrandName,
+            String batchNumber
+    ) {
+        return new InventoryDtos.StockAdjustmentDto(
+                Objects.requireNonNull(adj.getId()),
+                adj.getBatchId(),
+                adj.getItemId(),
+                itemBrandName,
+                batchNumber,
+                adj.getDeltaBaseUnits(),
+                adj.getPreviousBaseUnits(),
+                adj.getNewBaseUnits(),
+                adj.getAdjustmentType(),
+                adj.getReason(),
+                adj.getAdjustedBy(),
+                adj.getTerminalCode(),
+                adj.getCreatedAt()
+        );
+    }
+}

@@ -1,0 +1,145 @@
+package com.raysi.pharmaflow.billing.dto;
+
+import com.raysi.pharmaflow.billing.model.BillStatus;
+import com.raysi.pharmaflow.billing.model.PaymentMode;
+
+import com.raysi.pharmaflow.catalog.model.DosageForm;
+import com.raysi.pharmaflow.catalog.model.DrugSchedule;
+import com.raysi.pharmaflow.catalog.model.UnitType;
+import com.raysi.pharmaflow.compliance.dto.ComplianceDtos;
+import com.raysi.pharmaflow.inventory.model.SellUnitMode;
+import com.raysi.pharmaflow.tenant.dto.TenantDtos;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import org.jspecify.annotations.Nullable;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+public final class BillingDtos {
+
+    private BillingDtos() {}
+
+    public record BillLineRequest(
+            @NotNull Long itemId,
+            @Nullable Long requestedBatchId,
+            @NotNull SellUnitMode sellUnitMode,
+            @Min(1) int quantity,
+            @Nullable @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal discountPercent
+    ) {}
+
+    public record PaymentSplitRequest(
+            @NotNull PaymentMode paymentMode,
+            @NotNull @DecimalMin("0.00") BigDecimal amount,
+            @Nullable @Size(max = 80) String referenceNo
+    ) {}
+
+    public record HoldBillRequest(
+            @Nullable Long heldBillId,
+            @Nullable @Size(max = 160) String customerName,
+            @Nullable @Size(max = 40) String customerPhone,
+            @Nullable @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal billDiscountPercent,
+            @Nullable @Size(max = 120) String holdLabel,
+            @Nullable @Size(max = 400) String notes,
+            ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
+            @NotEmpty List<@Valid BillLineRequest> items
+    ) {}
+
+    public record FinalizeBillRequest(
+            @Nullable Long heldBillId,
+            @Nullable @Size(max = 160) String customerName,
+            @Nullable @Size(max = 40) String customerPhone,
+            @Nullable @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal billDiscountPercent,
+            @Nullable @Size(max = 400) String notes,
+            ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
+            @NotEmpty List<@Valid BillLineRequest> items,
+            @NotEmpty List<@Valid PaymentSplitRequest> payments
+    ) {}
+
+    public record VoidBillRequest(
+            @NotBlank @Size(min = 3, max = 400) String voidReason
+    ) {}
+
+    public record SalesBillItemDto(
+            Long id,
+            Long itemId,
+            @Nullable Long batchId,
+            @Nullable Long requestedBatchId,
+            String itemBrandName,
+            String itemGenericSalt,
+            DosageForm dosageForm,
+            UnitType unitType,
+            DrugSchedule drugSchedule,
+            @Nullable String batchNumber,
+            @Nullable LocalDate expiryDate,
+            SellUnitMode sellUnitMode,
+            int quantity,
+            int unitsPerPack,
+            long baseUnitsDeducted,
+            BigDecimal unitMrpPerPack,
+            BigDecimal lineGrossAmount,
+            BigDecimal discountPercent,
+            BigDecimal discountAmount,
+            BigDecimal taxableAmount,
+            BigDecimal taxRatePercent,
+            BigDecimal taxAmount,
+            BigDecimal lineTotal
+    ) {}
+
+    public record BillPaymentDto(
+            Long id,
+            PaymentMode paymentMode,
+            BigDecimal amount,
+            String referenceNo
+    ) {}
+
+    public record SalesBillDto(
+            Long id,
+            @Nullable String invoiceNumber,
+            BillStatus status,
+            String terminalCode,
+            String cashierUsername,
+            String customerName,
+            String customerPhone,
+            BigDecimal subtotalAmount,
+            BigDecimal lineDiscountTotal,
+            BigDecimal billDiscountPercent,
+            BigDecimal billDiscountAmount,
+            BigDecimal taxableAmount,
+            BigDecimal taxAmount,
+            BigDecimal grandTotal,
+            BigDecimal paidAmount,
+            BigDecimal changeAmount,
+            @Nullable String holdLabel,
+            String notes,
+            ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
+            @Nullable String voidReason,
+            @Nullable String voidedBy,
+            @Nullable Instant voidedAt,
+            @Nullable Instant finalizedAt,
+            Instant createdAt,
+            List<SalesBillItemDto> items,
+            List<BillPaymentDto> payments,
+            TenantDtos.StoreSettingsDto storeSettings
+    ) {}
+
+    public record HeldBillSummaryDto(
+            Long id,
+            String holdLabel,
+            String customerName,
+            String customerPhone,
+            String terminalCode,
+            String cashierUsername,
+            int lineCount,
+            BigDecimal estimatedTotal,
+            Instant updatedAt
+    ) {}
+}

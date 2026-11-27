@@ -1,0 +1,63 @@
+import { PaperSize } from '../types';
+
+export type PlatformTarget = 'web' | 'macos' | 'windows' | 'linux' | 'android' | 'ios';
+export type PlatformFormFactor = 'web' | 'desktop' | 'mobile';
+
+export interface PlatformDescriptor {
+  readonly target: PlatformTarget;
+  readonly formFactor: PlatformFormFactor;
+  readonly isNativeRuntime: boolean;
+  readonly supportsDirectThermal: boolean;
+  readonly storageNamespace: string;
+}
+
+export interface StorageAdapter {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+  getJson<T>(key: string): T | null;
+  setJson<T>(key: string, value: T): void;
+}
+
+export interface PrintOptions {
+  paperSize: PaperSize;
+  documentTitle?: string;
+}
+
+export interface PrinterAdapter {
+  printActiveReceipt(options: PrintOptions): Promise<void>;
+  supportsDirectThermal(): boolean;
+}
+
+export interface FileExportAdapter {
+  saveBlob(blob: Blob, filename: string): Promise<void>;
+}
+
+export interface NetworkBaseUrlResolver {
+  resolveBaseUrl(): string;
+}
+
+export interface ApiClient {
+  get<T>(path: string): Promise<T>;
+  post<T>(path: string, body?: unknown): Promise<T>;
+  put<T>(path: string, body?: unknown): Promise<T>;
+  patch<T>(path: string, body?: unknown): Promise<T>;
+  delete(path: string): Promise<void>;
+  downloadBlob(path: string, fallbackFilename: string): Promise<void>;
+}
+
+export interface PlatformRuntime {
+  readonly descriptor: PlatformDescriptor;
+  readonly storage: StorageAdapter;
+  readonly printer: PrinterAdapter;
+  readonly fileExport: FileExportAdapter;
+  readonly networkResolver: NetworkBaseUrlResolver;
+}
+
+export const STORAGE_KEYS = {
+  AUTH_TOKEN: 'auth_token',
+  AUTH_USER: 'auth_user',
+  TERMINAL_CODE: 'terminal_code',
+  STORE_SETTINGS: 'store_settings',
+  API_BASE_URL: 'api_base_url',
+} as const;

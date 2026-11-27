@@ -1,0 +1,98 @@
+package com.raysi.pharmaflow.tenant.model;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.Instant;
+
+@Entity
+@Table(name = "store_settings")
+public class StoreSettings {
+
+    @Id
+    private Long id = 1L;
+
+    @Column(name = "store_name", nullable = false, length = 160)
+    private String storeName = "";
+
+    @Column(name = "legal_name", nullable = false, length = 200)
+    private String legalName = "";
+
+    @Column(name = "tagline", nullable = false, length = 200)
+    private String tagline = "";
+
+    @Column(name = "logo_url", nullable = false, length = 500)
+    private String logoUrl = "/logo.svg";
+
+    @Column(name = "license_number", nullable = false, length = 100)
+    private String licenseNumber = "";
+
+    @Column(name = "tax_registration_no", nullable = false, length = 100)
+    private String taxRegistrationNo = "";
+
+    @Column(name = "address", nullable = false, length = 300)
+    private String address = "";
+
+    @Column(name = "phone", nullable = false, length = 60)
+    private String phone = "";
+
+    @Column(name = "email", nullable = false, length = 120)
+    private String email = "";
+
+    @Column(name = "receipt_footer", nullable = false, length = 400)
+    private String receiptFooter = "";
+
+    @Column(name = "receipt_paper_size", nullable = false, length = 16)
+    private PaperSize receiptPaperSize = PaperSize.MM_80;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "calendar_mode", nullable = false, length = 16)
+    private CalendarMode calendarMode = CalendarMode.AD_ONLY;
+
+    @Column(name = "fiscal_year_code", nullable = false, length = 24)
+    private String fiscalYearCode = "2026-27";
+
+    @Column(name = "currency_symbol", nullable = false, length = 12)
+    private String currencySymbol = "$";
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt = Instant.now();
+
+    public StoreSettings() {}
+
+    public Long getId() { return id; }
+    public String getStoreName() { return storeName; }
+    public void setStoreName(String storeName) { this.storeName = storeName; }
+    public String getLegalName() { return legalName; }
+    public void setLegalName(String legalName) { this.legalName = legalName; }
+    public String getTagline() { return tagline; }
+    public void setTagline(String tagline) { this.tagline = tagline; }
+    public String getLogoUrl() { return logoUrl; }
+    public void setLogoUrl(String logoUrl) { this.logoUrl = logoUrl; }
+    public String getLicenseNumber() { return licenseNumber; }
+    public void setLicenseNumber(String licenseNumber) { this.licenseNumber = licenseNumber; }
+    public String getTaxRegistrationNo() { return taxRegistrationNo; }
+    public void setTaxRegistrationNo(String taxRegistrationNo) { this.taxRegistrationNo = taxRegistrationNo; }
+    public String getAddress() { return address; }
+    public void setAddress(String address) { this.address = address; }
+    public String getPhone() { return phone; }
+    public void setPhone(String phone) { this.phone = phone; }
+    public String getEmail() { return email; }
+    public void setEmail(String email) { this.email = email; }
+    public String getReceiptFooter() { return receiptFooter; }
+    public void setReceiptFooter(String receiptFooter) { this.receiptFooter = receiptFooter; }
+    public PaperSize getReceiptPaperSize() { return receiptPaperSize; }
+    public void setReceiptPaperSize(PaperSize receiptPaperSize) { this.receiptPaperSize = receiptPaperSize; }
+    public CalendarMode getCalendarMode() { return calendarMode; }
+    public void setCalendarMode(CalendarMode calendarMode) { this.calendarMode = calendarMode; }
+    public String getFiscalYearCode() { return fiscalYearCode; }
+    public void setFiscalYearCode(String fiscalYearCode) { this.fiscalYearCode = fiscalYearCode; }
+    public String getCurrencySymbol() { return currencySymbol; }
+    public void setCurrencySymbol(String currencySymbol) { this.currencySymbol = currencySymbol; }
+    public Instant getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
+}

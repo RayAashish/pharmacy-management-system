@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    background-color: #F8FAFC;
+    color: #0F172A;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp custom scrollbars for high-density clinical tables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+/* Isolated thermal / A4 receipt printing */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #pharmaflow-printable-receipt,
+  #pharmaflow-printable-receipt * {
+    visibility: visible !important;
+  }
+  #pharmaflow-printable-receipt {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  html[data-print-paper="80MM"] #pharmaflow-printable-receipt {
+    width: 80mm !important;
+    padding: 4mm !important;
+  }
+  html[data-print-paper="58MM"] #pharmaflow-printable-receipt {
+    width: 58mm !important;
+    padding: 3mm !important;
+  }
+  html[data-print-paper="A4"] #pharmaflow-printable-receipt {
+    width: 210mm !important;
+    padding: 12mm !important;
+  }
+}

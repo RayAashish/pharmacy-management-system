@@ -1,0 +1,56 @@
+# Multi-Platform Code Separation Guide
+
+PharmaFlow is structured so all React UI components (`frontend/src/components/`) and API services (`frontend/src/services/`) remain **100% platform-agnostic**. Every target-specific concern—storage, receipt printing, file downloads, and backend base URL resolution—is separated into dedicated modules under `pharmaflow-pms/frontend/src/platform/`.
+
+---
+
+## Platform Directory Layout
+
+```text
+pharmaflow-pms/frontend/src/platform/
+├── contracts.ts                       # Shared interfaces (StorageAdapter, PrinterAdapter, FileExportAdapter, ApiClient)
+├── tauriBridge.ts                     # Optional Tauri v2 IPC runtime detector & command invoker
+├── httpClient.ts                      # Transport-agnostic HTTP client + ApiError
+├── runtime.ts                         # Detects target OS/runtime and builds the active PlatformRuntime
+├── storage.ts                         # Public StorageAdapter facade used by UI
+├── printer.ts                         # Public PrinterAdapter facade used by ReceiptPreviewModal
+├── apiClient.ts                       # Public ApiClient facade used by pharmaApi
+└── adapters/
+    ├── web/
+    │   ├── webStorage.ts              # window.localStorage + memory fallback
+    │   ├── webPrinter.ts              # CSS @media print isolation (80MM / 58MM / A4)
+    │   ├── webFileExport.ts           # Blob anchor download trigger
+    │   ├── webNetworkResolver.ts      # Vite /api proxy & VITE_API_BASE_URL resolver
+    │   └── webPlatform.ts             # Web runtime factory
+    ├── desktop/
+    │   ├── desktopFactory.ts          # Shared Tauri v2 desktop bridge primitives
+    │   ├── macosPlatform.ts           # macOS target (WKWebView + CUPS/USB ESC-POS + Application Support)
+    │   ├── windowsPlatform.ts         # Windows target (WebView2 + Win32 Spooler/RAW ESC-POS + AppData)
+    │   └── linuxPlatform.ts           # Linux target (WebKitGTK + CUPS /dev/usb/lp* + XDG Config)
+    └── mobile/
+        ├── mobileFactory.ts           # Shared mobile storage, thermal print & share-sheet bridge
+        ├── androidPlatform.ts         # Android target (Bluetooth SPP ESC-POS / PrintManager + LAN discovery)
+        └── iosPlatform.ts             # iOS / iPadOS target (BLE ESC-POS / AirPrint + Share Sheet)
+```
+
+---
+
+## How Each Platform Target Works
+
+| Target | Entry Factory | Storage Namespace | Printing Path | File Export Path | Default API URL |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Web Browser** | `createWebPlatformRuntime` | `pharmaflow.web.*` (`localStorage`) | Browser `@media print` (`80MM`/`58MM`/`A4`) | Browser Blob download | Same-origin `/api` proxy |
+| **macOS** | `createMacosPlatformRuntime` | `pharmaflow.macos.*` (`plugin:store`) | `macos_print_receipt` IPC -> CUPS/USB or print sheet | `macos_save_export_file` IPC | `http://localhost:8080` (or override) |
+| **Windows** | `createWindowsPlatformRuntime` | `pharmaflow.windows.*` (`plugin:store`) | `windows_print_receipt` IPC -> Win32 Spooler/RAW | `windows_save_export_file` IPC | `http://localhost:8080` (or override) |
+| **Linux** | `createLinuxPlatformRuntime` | `pharmaflow.linux.*` (`plugin:store`) | `linux_print_receipt` IPC -> CUPS `/dev/usb/lp*` | `linux_save_export_file` IPC | `http://localhost:8080` (or override) |
+| **Android** | `createAndroidPlatformRuntime` | `pharmaflow.android.*` (`plugin:store`) | `android_print_receipt` IPC -> BT SPP / PrintManager | `android_share_export_file` IPC | `http://10.0.2.2:8080` / LAN IP |
+| **iOS** | `createIosPlatformRuntime` | `pharmaflow.ios.*` (`plugin:store`) | `ios_print_receipt` IPC -> BLE ESC-POS / AirPrint | `ios_share_export_file` IPC | `http://localhost:8080` / LAN IP |
+
+---
+
+## Adding Native Tauri v2 Commands Later
+
+When introducing a `src-tauri/` native shell for Desktop or Mobile:
+1. Keep all React components unchanged—they already depend solely on `storageAdapter`, `printerAdapter`, and `apiClient`.
+2. Register the target-specific Rust commands (`macos_print_receipt`, `windows_print_receipt`, `linux_print_receipt`, `android_print_receipt`, `ios_print_receipt`, and the corresponding file export commands) in the Tauri v2 host binary.
+3. Because `desktopFactory.ts` and `mobileFactory.ts` gracefully fall back to the web adapters whenever a native IPC command is not yet registered, the frontend runs seamlessly in standard browsers, desktop webviews, and mobile webviews alike.

@@ -1,0 +1,41 @@
+spring:
+  application:
+    name: pharmaflow
+  profiles:
+    default: dev
+  threads:
+    virtual:
+      enabled: true
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+        format_sql: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+pharmaflow:
+  jwt:
+    secret: ${PHARMAFLOW_JWT_SECRET:PharmaFlowLocalDevSigningSecretKeyChangeInProduction2026UltraSecureKey!}
+    expiration-hours: 16
+  backup:
+    provider: ${PHARMAFLOW_BACKUP_PROVIDER:local}
+    local-dir: ${PHARMAFLOW_BACKUP_DIR:auto}
+    s3:
+      bucket: ${PHARMAFLOW_S3_BUCKET:}
+      region: ${PHARMAFLOW_S3_REGION:us-east-1}
+      prefix: ${PHARMAFLOW_S3_PREFIX:pharmaflow-backups/}

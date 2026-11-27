@@ -1,0 +1,32 @@
+# OS & IDE
+.DS_Store
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Java / Maven
+target/
+pharmaflow-pms/backend/target/
+pharmaflow-pms/backend/target/**
+*.log
+
+# Node / Vite / pnpm
+node_modules/
+pharmaflow-pms/frontend/node_modules/
+pharmaflow-pms/frontend/dist/
+pharmaflow-pms/frontend/.vite/
+*.tsbuildinfo
+*.local
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Generated local database backups (directory kept via .gitkeep)
+pharmaflow-pms/backups/*.sql
+pharmaflow-pms/backups/*.json
+pharmaflow-pms/backups/*.dump
+pharmaflow-pms/backend/target/

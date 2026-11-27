@@ -1,0 +1,183 @@
+package com.raysi.pharmaflow.inventory.dto;
+
+import com.raysi.pharmaflow.inventory.model.AdjustmentType;
+import com.raysi.pharmaflow.inventory.model.ExpiryStatus;
+import com.raysi.pharmaflow.inventory.model.SellUnitMode;
+
+import com.raysi.pharmaflow.catalog.dto.CatalogDtos;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import org.jspecify.annotations.Nullable;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+public final class InventoryDtos {
+
+    private InventoryDtos() {}
+
+    public record SupplierDto(
+            Long id,
+            String name,
+            String contactPerson,
+            String phone,
+            String taxId,
+            String address,
+            boolean active,
+            Instant createdAt
+    ) {}
+
+    public record CreateSupplierRequest(
+            @NotBlank @Size(max = 160) String name,
+            @Size(max = 120) String contactPerson,
+            @Size(max = 60) String phone,
+            @Size(max = 80) String taxId,
+            @Size(max = 250) String address
+    ) {}
+
+    public record StockBatchDto(
+            Long id,
+            Long itemId,
+            String batchNumber,
+            LocalDate expiryDate,
+            ExpiryStatus expiryStatus,
+            long daysToExpiry,
+            BigDecimal mrpPerPack,
+            BigDecimal purchaseRatePerPack,
+            long baseUnitsAvailable,
+            long initialBaseUnits,
+            int unitsPerPackSnapshot,
+            String formattedRemaining,
+            long version
+    ) {}
+
+    public record InventoryItemSummaryDto(
+            CatalogDtos.MedicineItemDto item,
+            long totalAvailableBaseUnits,
+            long totalExpiredBaseUnits,
+            boolean lowStock,
+            int nearExpiryBatchCount,
+            int expiredBatchCount,
+            String formattedAvailable,
+            @Nullable LocalDate earliestValidExpiry,
+            @Nullable BigDecimal earliestValidMrpPerPack,
+            List<StockBatchDto> batches
+    ) {}
+
+    public record PosSearchItemDto(
+            CatalogDtos.MedicineItemDto item,
+            long totalAvailableBaseUnits,
+            String formattedAvailable,
+            boolean nearExpiryWarning,
+            List<StockBatchDto> validBatches
+    ) {}
+
+    public record BatchAllocationRequest(
+            int requestIndex,
+            Long itemId,
+            @Nullable Long requestedBatchId,
+            SellUnitMode sellUnitMode,
+            int quantity
+    ) {}
+
+    public record AllocatedBatchSlice(
+            int requestIndex,
+            Long itemId,
+            Long batchId,
+            @Nullable Long requestedBatchId,
+            String batchNumber,
+            LocalDate expiryDate,
+            long baseUnitsDeducted,
+            int unitsPerPackSnapshot,
+            BigDecimal mrpPerPack,
+            SellUnitMode effectiveSellMode,
+            int effectiveQuantity
+    ) {}
+
+    public record BatchRestoreRequest(
+            Long batchId,
+            long baseUnitsToRestore
+    ) {}
+
+    public record CreatePurchaseLineRequest(
+            @NotNull Long itemId,
+            @NotBlank @Size(max = 64) String batchNumber,
+            @NotNull LocalDate expiryDate,
+            @Min(0) int packsQuantity,
+            @Min(0) int freePacksQuantity,
+            @NotNull @DecimalMin("0.00") BigDecimal purchaseRatePerPack,
+            @NotNull @DecimalMin("0.00") BigDecimal mrpPerPack
+    ) {}
+
+    public record CreatePurchaseInvoiceRequest(
+            @NotNull Long supplierId,
+            @NotBlank @Size(max = 80) String invoiceNumber,
+            @NotNull LocalDate invoiceDate,
+            @Size(max = 400) String notes,
+            @NotEmpty List<@Valid CreatePurchaseLineRequest> items
+    ) {}
+
+    public record PurchaseItemDto(
+            Long id,
+            Long itemId,
+            String itemBrandName,
+            String genericSalt,
+            Long batchId,
+            String batchNumber,
+            LocalDate expiryDate,
+            int packsQuantity,
+            int freePacksQuantity,
+            int unitsPerPack,
+            long baseUnitsAdded,
+            BigDecimal purchaseRatePerPack,
+            BigDecimal mrpPerPack,
+            BigDecimal taxRatePercent,
+            BigDecimal lineTotal
+    ) {}
+
+    public record PurchaseInvoiceDto(
+            Long id,
+            Long supplierId,
+            String supplierName,
+            String invoiceNumber,
+            LocalDate invoiceDate,
+            String terminalCode,
+            String enteredByUsername,
+            String notes,
+            BigDecimal subtotal,
+            BigDecimal taxAmount,
+            BigDecimal totalAmount,
+            Instant createdAt,
+            List<PurchaseItemDto> items
+    ) {}
+
+    public record StockAdjustmentRequest(
+            @NotNull Long batchId,
+            long deltaBaseUnits,
+            @NotNull AdjustmentType adjustmentType,
+            @NotBlank @Size(min = 3, max = 400) String reason
+    ) {}
+
+    public record StockAdjustmentDto(
+            Long id,
+            Long batchId,
+            Long itemId,
+            String itemBrandName,
+            String batchNumber,
+            long deltaBaseUnits,
+            long previousBaseUnits,
+            long newBaseUnits,
+            AdjustmentType adjustmentType,
+            String reason,
+            String adjustedBy,
+            String terminalCode,
+            Instant createdAt
+    ) {}
+}
