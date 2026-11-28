@@ -57,13 +57,13 @@ const SAAS_DEMO_ACCOUNTS = [
     defaultTerminal: 'Counter-1',
   },
   {
-    tenantSlug: 'platform',
+    tenantSlug: 'pharmaflow-platform',
     username: 'superadmin@pharmaflow.io',
     password: 'Super@123',
     pin: '',
     label: 'Platform Super Admin',
-    sublabel: 'SaaS Control Plane',
-    defaultTerminal: 'Counter-1',
+    sublabel: '@pharmaflow-platform · SaaS Control',
+    defaultTerminal: 'Platform-Console',
   },
 ];
 
@@ -102,9 +102,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
     receiptPaperSize: '80MM' as PaperSize,
   });
 
+  const isPlatformSlug = (slug: string) => {
+    const clean = slug.trim().toLowerCase();
+    return clean === 'platform' || clean === 'pharmaflow-platform';
+  };
+
   const loadWorkspaceContext = useCallback(async (slug: string) => {
     const cleanSlug = slug.trim();
-    if (!cleanSlug || cleanSlug === 'platform') {
+    if (!cleanSlug || isPlatformSlug(cleanSlug)) {
       setProfile(null);
       setTerminals([]);
       return;
@@ -133,7 +138,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         username: username.trim(),
         password: authMode === 'password' ? password : undefined,
         pin: authMode === 'pin' ? pin.trim() : undefined,
-        terminalCode: tenantSlug.trim() === 'platform' ? undefined : terminalCode,
+        terminalCode: isPlatformSlug(tenantSlug) ? undefined : terminalCode,
         tenantSlug: tenantSlug.trim() || undefined,
       });
       onLoggedIn(response);
@@ -198,7 +203,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     void loadWorkspaceContext(preset.tenantSlug);
   };
 
-  const isPlatformMode = tenantSlug.trim() === 'platform';
+  const isPlatformMode = isPlatformSlug(tenantSlug);
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">

@@ -94,7 +94,9 @@ class MultiTenantIsolationIntegrationTest {
 
     @Test
     void superAdminCanInspectPlatformMetricsWithoutAccessingClinicalLogs() throws Exception {
-        String superToken = login("superadmin@pharmaflow.io", "Super@123", null, null);
+        // Verify both 'platform' shorthand alias and canonical 'pharmaflow-platform' slug work
+        assertThat(login("superadmin@pharmaflow.io", "Super@123", "platform", null)).isNotBlank();
+        String superToken = login("superadmin@pharmaflow.io", "Super@123", "pharmaflow-platform", null);
 
         MvcResult tenantsRes = mockMvc.perform(get("/api/v1/platform/tenants")
                         .header("Authorization", "Bearer " + superToken))

@@ -50,6 +50,9 @@ mkdir -p "$RESOURCES_DIR"
 rm -rf "$JRE_DIR"
 
 echo "==> Creating stripped minimal Java 25 runtime via jlink..."
+chmod -R u+w "$JRE_DIR" 2>/dev/null || true
+rm -rf "$JRE_DIR"
+rm -rf "$MONOREPO_ROOT/frontend/src-tauri/target"/*/release/resources/jre 2>/dev/null || true
 "$JAVA_HOME_25/bin/jlink" \
   --add-modules "$ALL_MODULES" \
   --strip-debug \
@@ -58,6 +61,7 @@ echo "==> Creating stripped minimal Java 25 runtime via jlink..."
   --compress=zip-6 \
   --output "$JRE_DIR"
 
+chmod -R u+w "$JRE_DIR"
 cp "$JAR_PATH" "$RESOURCES_DIR/pharmaflow-backend.jar"
 
 echo "==> Stripped JRE summary:"

@@ -129,7 +129,7 @@ cloudflared tunnel --url http://localhost:5173
 | **Kenish Medico** (`kenish-medico`) | **Cashier** | `cashier` | `cash123` | `3333` | `Counter-2` |
 | **Everest Care** (`everest-care`) | **Admin** | `everest_admin` | `admin123` | `4444` | `Counter-1` |
 | **Everest Care** (`everest-care`) | **Cashier** | `everest_cashier` | `cash123` | `5555` | `Counter-1` |
-| **Platform SaaS** (`platform`) | **Super Admin** | `superadmin@pharmaflow.io` | `Super@123` | — | `Platform-Console` |
+| **Platform SaaS** (`pharmaflow-platform`) | **Super Admin** | `superadmin@pharmaflow.io` | `Super@123` | — | `Platform-Console` |
 
 ---
 

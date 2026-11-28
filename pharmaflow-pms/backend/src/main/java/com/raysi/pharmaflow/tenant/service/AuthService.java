@@ -66,8 +66,12 @@ public class AuthService {
 
         if (request.tenantSlug() != null && !request.tenantSlug().isBlank()) {
             String slug = request.tenantSlug().trim().toLowerCase(Locale.ROOT);
-            resolvedTenant = tenantRepository.findByTenantSlugIgnoreCase(slug)
-                    .orElseThrow(() -> new BadCredentialsException("Unknown pharmacy workspace: " + slug));
+            if ("platform".equals(slug)) {
+                slug = TenantContext.PLATFORM_TENANT_SLUG;
+            }
+            String resolvedSlug = slug;
+            resolvedTenant = tenantRepository.findByTenantSlugIgnoreCase(resolvedSlug)
+                    .orElseThrow(() -> new BadCredentialsException("Unknown pharmacy workspace: " + resolvedSlug));
             user = userAccountRepository.findByTenantIdAndUsernameIgnoreCase(resolvedTenant.getId(), identifier)
                     .orElseThrow(() -> new BadCredentialsException("Invalid username or credentials"));
         } else {
