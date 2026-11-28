@@ -17,13 +17,18 @@ public class PharmaflowApplication {
     }
 
     private static void loadLocalDotEnv() {
-        List<Path> candidates = List.of(
+        String userHome = System.getProperty("user.home", "");
+        java.util.ArrayList<Path> candidates = new java.util.ArrayList<>(List.of(
                 Path.of(".env"),
                 Path.of("../.env"),
                 Path.of("../../.env"),
                 Path.of("pharmaflow-pms/.env"),
                 Path.of("pharmaflow-pms/backend/.env")
-        );
+        ));
+        if (!userHome.isBlank()) {
+            candidates.add(Path.of(userHome, "Library", "Application Support", "com.raysi.pharmaflow", ".env"));
+            candidates.add(Path.of(userHome, ".pharmaflow", ".env"));
+        }
         for (Path path : candidates) {
             if (!Files.isRegularFile(path)) {
                 continue;

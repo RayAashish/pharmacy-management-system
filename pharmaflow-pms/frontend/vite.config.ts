@@ -8,6 +8,9 @@ export default defineConfig({
     host: true,
     port: 5173,
     allowedHosts: true,
+    watch: {
+      ignored: ['**/src-tauri/**', '../backend/**'],
+    },
     proxy: {
       '/api': {
         target: 'http://localhost:8080',
