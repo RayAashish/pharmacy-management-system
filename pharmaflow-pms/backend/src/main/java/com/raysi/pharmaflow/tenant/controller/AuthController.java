@@ -4,12 +4,15 @@ import com.raysi.pharmaflow.common.security.AuthenticatedUser;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import com.raysi.pharmaflow.tenant.service.AuthService;
+import com.raysi.pharmaflow.tenant.service.RegistrationOtpService;
+import com.raysi.pharmaflow.tenant.service.UsernameAvailabilityService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -18,14 +21,42 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final RegistrationOtpService registrationOtpService;
+    private final UsernameAvailabilityService usernameAvailabilityService;
 
-    public AuthController(AuthService authService) {
+    public AuthController(
+            AuthService authService,
+            RegistrationOtpService registrationOtpService,
+            UsernameAvailabilityService usernameAvailabilityService
+    ) {
         this.authService = authService;
+        this.registrationOtpService = registrationOtpService;
+        this.usernameAvailabilityService = usernameAvailabilityService;
     }
 
     @PostMapping("/login")
     public TenantDtos.LoginResponse login(@Valid @RequestBody TenantDtos.LoginRequest request) {
         return authService.login(request);
+    }
+
+    @PostMapping("/send-registration-otp")
+    public TenantDtos.SendOtpResponse sendRegistrationOtp(@Valid @RequestBody TenantDtos.SendOtpRequest request) {
+        return registrationOtpService.sendRegistrationOtp(request.email());
+    }
+
+    @PostMapping("/verify-registration-otp")
+    public TenantDtos.VerifyOtpResponse verifyRegistrationOtp(@Valid @RequestBody TenantDtos.VerifyOtpRequest request) {
+        return registrationOtpService.verifyRegistrationOtp(request.email(), request.otp());
+    }
+
+    @GetMapping("/username-bloom-snapshot")
+    public TenantDtos.UsernameBloomSnapshotDto usernameBloomSnapshot() {
+        return usernameAvailabilityService.getBloomSnapshot();
+    }
+
+    @GetMapping("/check-username")
+    public TenantDtos.UsernameCheckResponse checkUsername(@RequestParam String username) {
+        return usernameAvailabilityService.checkUsername(username);
     }
 
     @PostMapping("/register-pharmacy")

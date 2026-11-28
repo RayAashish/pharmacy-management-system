@@ -96,17 +96,52 @@ export interface StoreSettingsDto {
   updatedAt: string;
 }
 
+export interface SendOtpResponse {
+  email: string;
+  cooldownSeconds: number;
+  expiresInSeconds: number;
+  message: string;
+}
+
+export interface VerifyOtpResponse {
+  verified: boolean;
+  email: string;
+  emailVerificationToken: string;
+  expiresAt: string;
+}
+
+export interface UsernameBloomSnapshotDto {
+  bitSize: number;
+  hashCount: number;
+  bitsetBase64: string;
+  seededCount: number;
+}
+
+export interface UsernameCheckResponse {
+  available: boolean;
+  normalized: string;
+  validFormat: boolean;
+  reason: string;
+  suggestions: string[];
+}
+
 export interface RegisterPharmacyRequest {
   pharmacyName: string;
   ownerName: string;
   username: string;
   email: string;
+  emailVerificationToken: string;
   password: string;
-  quickPin?: string | null;
+  confirmPassword: string;
+  quickPin: string;
+  confirmQuickPin: string;
   drugLicenseNo: string;
+  confirmDrugLicenseNo: string;
   taxId: string;
+  confirmTaxId: string;
   address: string;
   phone: string;
+  initialCounterName?: string;
   currencySymbol: string;
   calendarMode: CalendarMode;
   receiptPaperSize: PaperSize;

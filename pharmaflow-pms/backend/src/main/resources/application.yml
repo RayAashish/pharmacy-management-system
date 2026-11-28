@@ -32,6 +32,13 @@ pharmaflow:
   jwt:
     secret: ${PHARMAFLOW_JWT_SECRET:PharmaFlowLocalDevSigningSecretKeyChangeInProduction2026UltraSecureKey!}
     expiration-hours: 16
+  mail:
+    enabled: ${MAIL_ENABLED:false}
+    host: ${MAIL_HOST:smtp.gmail.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    from: ${MAIL_FROM:PharmaFlow Security <no-reply@pharmaflow.local>}
   backup:
     local-dir: ${PHARMAFLOW_BACKUP_DIR:auto}
     encryption-master-key: ${BACKUP_ENCRYPTION_MASTER_KEY:}

@@ -11,6 +11,7 @@ import jakarta.validation.constraints.Size;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public final class TenantDtos {
@@ -25,17 +26,61 @@ public final class TenantDtos {
             @Nullable String tenantSlug
     ) {}
 
+    public record SendOtpRequest(
+            @NotBlank @Email @Size(max = 160) String email
+    ) {}
+
+    public record SendOtpResponse(
+            String email,
+            int cooldownSeconds,
+            int expiresInSeconds,
+            String message
+    ) {}
+
+    public record VerifyOtpRequest(
+            @NotBlank @Email @Size(max = 160) String email,
+            @NotBlank @Size(min = 6, max = 6) String otp
+    ) {}
+
+    public record VerifyOtpResponse(
+            boolean verified,
+            String email,
+            String emailVerificationToken,
+            Instant expiresAt
+    ) {}
+
+    public record UsernameBloomSnapshotDto(
+            int bitSize,
+            int hashCount,
+            String bitsetBase64,
+            long seededCount
+    ) {}
+
+    public record UsernameCheckResponse(
+            boolean available,
+            String normalized,
+            boolean validFormat,
+            String reason,
+            List<String> suggestions
+    ) {}
+
     public record RegisterPharmacyRequest(
             @NotBlank @Size(max = 160) String pharmacyName,
             @NotBlank @Size(max = 120) String ownerName,
-            @NotBlank @Size(min = 3, max = 64) String username,
+            @NotBlank @Size(min = 3, max = 40) String username,
             @NotBlank @Email @Size(max = 160) String email,
-            @NotBlank @Size(min = 4, max = 100) String password,
-            @Nullable @Size(min = 4, max = 10) String quickPin,
+            @NotBlank @Size(max = 120) String emailVerificationToken,
+            @NotBlank @Size(min = 8, max = 100) String password,
+            @NotBlank @Size(min = 8, max = 100) String confirmPassword,
+            @NotBlank @Size(min = 4, max = 6) String quickPin,
+            @NotBlank @Size(min = 4, max = 6) String confirmQuickPin,
             @NotBlank @Size(max = 100) String drugLicenseNo,
+            @NotBlank @Size(max = 100) String confirmDrugLicenseNo,
             @NotBlank @Size(max = 100) String taxId,
+            @NotBlank @Size(max = 100) String confirmTaxId,
             @NotBlank @Size(max = 300) String address,
             @NotBlank @Size(max = 40) String phone,
+            @Nullable @Size(max = 100) String initialCounterName,
             @NotBlank @Size(max = 12) String currencySymbol,
             @NotNull CalendarMode calendarMode,
             @NotNull PaperSize receiptPaperSize

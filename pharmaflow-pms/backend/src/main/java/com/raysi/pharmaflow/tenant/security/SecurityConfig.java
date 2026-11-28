@@ -45,6 +45,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/settings/public").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/terminals/public").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/send-registration-otp", "/api/v1/auth/verify-registration-otp").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/username-bloom-snapshot", "/api/v1/auth/check-username").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register-pharmacy").permitAll()
                         .requestMatchers("/actuator/health").permitAll()
                         .requestMatchers("/api/v1/platform/**").hasRole("SUPER_ADMIN")

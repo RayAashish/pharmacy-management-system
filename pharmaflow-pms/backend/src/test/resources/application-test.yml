@@ -11,5 +11,12 @@ spring:
     clean-disabled: false
 
 pharmaflow:
+  mail:
+    enabled: false
+    host: localhost
+    port: 25
+    username: test@pharmaflow.local
+    password: ""
+    from: PharmaFlow Security <test@pharmaflow.local>
   backup:
     local-dir: target/test-backups

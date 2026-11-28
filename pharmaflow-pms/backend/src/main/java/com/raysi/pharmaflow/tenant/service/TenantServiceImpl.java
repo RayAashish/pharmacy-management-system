@@ -43,6 +43,7 @@ public class TenantServiceImpl implements TenantService {
     private final TerminalRepository terminalRepository;
     private final UserAccountRepository userAccountRepository;
     private final PasswordEncoder passwordEncoder;
+    private final UsernameAvailabilityService usernameAvailabilityService;
     private final ApplicationEventPublisher eventPublisher;
     private final JdbcTemplate jdbcTemplate;
 
@@ -52,6 +53,7 @@ public class TenantServiceImpl implements TenantService {
             TerminalRepository terminalRepository,
             UserAccountRepository userAccountRepository,
             PasswordEncoder passwordEncoder,
+            UsernameAvailabilityService usernameAvailabilityService,
             ApplicationEventPublisher eventPublisher,
             JdbcTemplate jdbcTemplate
     ) {
@@ -60,6 +62,7 @@ public class TenantServiceImpl implements TenantService {
         this.terminalRepository = terminalRepository;
         this.userAccountRepository = userAccountRepository;
         this.passwordEncoder = passwordEncoder;
+        this.usernameAvailabilityService = usernameAvailabilityService;
         this.eventPublisher = eventPublisher;
         this.jdbcTemplate = jdbcTemplate;
     }
@@ -384,6 +387,7 @@ public class TenantServiceImpl implements TenantService {
         UserAccount created = userAccountRepository.save(
                 new UserAccount(tenantId, username, email, request.fullName().trim(), passwordHash, pinHash, request.role())
         );
+        usernameAvailabilityService.registerUsername(username);
         return toUserDto(created, tenantSlug);
     }
 

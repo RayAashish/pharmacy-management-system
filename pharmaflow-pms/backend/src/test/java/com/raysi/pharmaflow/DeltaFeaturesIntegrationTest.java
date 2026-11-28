@@ -1,11 +1,16 @@
 package com.raysi.pharmaflow;
 
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
@@ -15,8 +20,14 @@ import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -27,6 +38,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@TestPropertySource(properties = "pharmaflow.mail.enabled=true")
 class DeltaFeaturesIntegrationTest {
 
     @Autowired
@@ -34,6 +46,9 @@ class DeltaFeaturesIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @MockitoBean
+    private JavaMailSender mailSender;
 
     @Test
     void customTerminalsLifecycleRenameHistoricalPreservationAndTenantIsolation() throws Exception {
@@ -155,6 +170,8 @@ class DeltaFeaturesIntegrationTest {
     @Test
     void multiStagePartialLooseReturnsProRataMathOverReturnGuardQuarantineAndControlledPin() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 6).toLowerCase();
+        String email = "delta." + suffix + "@test.local";
+        String verificationToken = verifyEmailAndGetToken(email);
         String regRes = mockMvc.perform(post("/api/v1/auth/register-pharmacy")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -162,18 +179,23 @@ class DeltaFeaturesIntegrationTest {
                                   "pharmacyName": "Delta Test Pharmacy %s",
                                   "ownerName": "Dr. Delta",
                                   "username": "delta_%s",
-                                  "email": "delta.%s@test.local",
+                                  "email": "%s",
+                                  "emailVerificationToken": "%s",
                                   "password": "Pass@123",
+                                  "confirmPassword": "Pass@123",
                                   "quickPin": "7788",
+                                  "confirmQuickPin": "7788",
                                   "drugLicenseNo": "DL-%s",
+                                  "confirmDrugLicenseNo": "DL-%s",
                                   "taxId": "TAX-%s",
+                                  "confirmTaxId": "TAX-%s",
                                   "address": "10 Return St",
                                   "phone": "+977-9800001122",
                                   "currencySymbol": "Rs",
                                   "calendarMode": "AD_ONLY",
                                   "receiptPaperSize": "80MM"
                                 }
-                                """.formatted(suffix, suffix, suffix, suffix, suffix)))
+                                """.formatted(suffix, suffix, email, verificationToken, suffix, suffix, suffix, suffix)))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         String token = objectMapper.readTree(regRes).get("token").asString();
@@ -493,6 +515,8 @@ class DeltaFeaturesIntegrationTest {
 
         // 2. Clean pharmacy test for Customer Khata, Refill Rx & Shift Z-Report exact math
         String suffix = UUID.randomUUID().toString().substring(0, 6).toLowerCase();
+        String email = "shift." + suffix + "@test.local";
+        String verificationToken = verifyEmailAndGetToken(email);
         String regRes = mockMvc.perform(post("/api/v1/auth/register-pharmacy")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -500,18 +524,23 @@ class DeltaFeaturesIntegrationTest {
                                   "pharmacyName": "Shift Khata Clinic %s",
                                   "ownerName": "Shift Owner",
                                   "username": "shift_%s",
-                                  "email": "shift.%s@test.local",
+                                  "email": "%s",
+                                  "emailVerificationToken": "%s",
                                   "password": "Pass@123",
+                                  "confirmPassword": "Pass@123",
                                   "quickPin": "4455",
+                                  "confirmQuickPin": "4455",
                                   "drugLicenseNo": "SK-%s",
+                                  "confirmDrugLicenseNo": "SK-%s",
                                   "taxId": "TAX-SK-%s",
+                                  "confirmTaxId": "TAX-SK-%s",
                                   "address": "22 Square Rd",
                                   "phone": "+977-9812345678",
                                   "currencySymbol": "Rs",
                                   "calendarMode": "AD_ONLY",
                                   "receiptPaperSize": "80MM"
                                 }
-                                """.formatted(suffix, suffix, suffix, suffix, suffix)))
+                                """.formatted(suffix, suffix, email, verificationToken, suffix, suffix, suffix, suffix)))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         String token = objectMapper.readTree(regRes).get("token").asString();
@@ -783,6 +812,34 @@ class DeltaFeaturesIntegrationTest {
             }
         }
         throw new AssertionError("Batch " + batchId + " not found in inventory response");
+    }
+
+    private String verifyEmailAndGetToken(String email) throws Exception {
+        AtomicReference<String> capturedOtp = new AtomicReference<>();
+        when(mailSender.createMimeMessage()).thenAnswer(inv -> new MimeMessage((Session) null));
+        doAnswer(inv -> {
+            MimeMessage mime = inv.getArgument(0);
+            String subject = mime.getSubject();
+            if (subject != null) {
+                Matcher matcher = Pattern.compile("(\\d{6})").matcher(subject);
+                if (matcher.find()) {
+                    capturedOtp.set(matcher.group(1));
+                }
+            }
+            return null;
+        }).when(mailSender).send(any(MimeMessage.class));
+
+        mockMvc.perform(post("/api/v1/auth/send-registration-otp")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", email))))
+                .andExpect(status().isOk());
+
+        MvcResult verifyRes = mockMvc.perform(post("/api/v1/auth/verify-registration-otp")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", email, "otp", capturedOtp.get()))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(verifyRes.getResponse().getContentAsString()).get("emailVerificationToken").asString();
     }
 
     private String login(String username, String password, String tenantSlug, String terminalCode) throws Exception {

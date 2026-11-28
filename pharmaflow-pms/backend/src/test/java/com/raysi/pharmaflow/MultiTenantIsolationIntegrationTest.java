@@ -1,12 +1,17 @@
 package com.raysi.pharmaflow;
 
 import com.raysi.pharmaflow.backup.service.SnapshotCryptoService;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
@@ -16,8 +21,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -26,6 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@TestPropertySource(properties = "pharmaflow.mail.enabled=true")
 class MultiTenantIsolationIntegrationTest {
 
     @Autowired
@@ -36,6 +48,9 @@ class MultiTenantIsolationIntegrationTest {
 
     @Autowired
     private SnapshotCryptoService cryptoService;
+
+    @MockitoBean
+    private JavaMailSender mailSender;
 
     @Test
     void tenantIsolationBlocksCrossPharmacyAccessForBatchesInvoicesAndControlledLogs() throws Exception {
@@ -119,23 +134,31 @@ class MultiTenantIsolationIntegrationTest {
     @Test
     void selfServeOnboardingAndAes256BackupEncryptionDecryptionAndRestoreRoundTrip() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 6).toLowerCase();
+        String email = "priya." + suffix + "@meridian.local";
+        String verificationToken = verifyEmailAndGetToken(email);
         String registerPayload = """
                 {
                   "pharmacyName": "Meridian Wellness %s",
                   "ownerName": "Dr. Priya Sharma",
                   "username": "priya_%s",
-                  "email": "priya.%s@meridian.local",
+                  "email": "%s",
+                  "emailVerificationToken": "%s",
                   "password": "Pass@123",
+                  "confirmPassword": "Pass@123",
                   "quickPin": "7788",
+                  "confirmQuickPin": "7788",
                   "drugLicenseNo": "MW-2026-%s",
+                  "confirmDrugLicenseNo": "MW-2026-%s",
                   "taxId": "TAX-%s",
+                  "confirmTaxId": "TAX-%s",
                   "address": "101 Clinic Lane",
                   "phone": "+977-9811112233",
                   "currencySymbol": "Rs",
                   "calendarMode": "BS_AND_AD",
-                  "receiptPaperSize": "80MM"
+                  "receiptPaperSize": "80MM",
+                  "initialCounterName": "Meridian Front Desk"
                 }
-                """.formatted(suffix, suffix, suffix, suffix, suffix);
+                """.formatted(suffix, suffix, email, verificationToken, suffix, suffix, suffix, suffix);
 
         MvcResult regRes = mockMvc.perform(post("/api/v1/auth/register-pharmacy")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -243,6 +266,34 @@ class MultiTenantIsolationIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat(invAfterRestore).contains("Meridox 500");
         assertThat(invAfterRestore).doesNotContain("B99");
+    }
+
+    private String verifyEmailAndGetToken(String email) throws Exception {
+        AtomicReference<String> capturedOtp = new AtomicReference<>();
+        when(mailSender.createMimeMessage()).thenAnswer(inv -> new MimeMessage((Session) null));
+        doAnswer(inv -> {
+            MimeMessage mime = inv.getArgument(0);
+            String subject = mime.getSubject();
+            if (subject != null) {
+                Matcher matcher = Pattern.compile("(\\d{6})").matcher(subject);
+                if (matcher.find()) {
+                    capturedOtp.set(matcher.group(1));
+                }
+            }
+            return null;
+        }).when(mailSender).send(any(MimeMessage.class));
+
+        mockMvc.perform(post("/api/v1/auth/send-registration-otp")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("email", email))))
+                .andExpect(status().isOk());
+
+        MvcResult verifyRes = mockMvc.perform(post("/api/v1/auth/verify-registration-otp")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("email", email, "otp", capturedOtp.get()))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(verifyRes.getResponse().getContentAsString()).get("emailVerificationToken").asString();
     }
 
     private String login(String username, String password, String tenantSlug, String terminalCode) throws Exception {

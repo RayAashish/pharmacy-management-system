@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, KeyRound, Lock, Monitor, Server, User, UserPlus } from 'lucide-react';
+import { Building2, ChevronDown, KeyRound, Lock, Monitor, Server, User, UserPlus } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { DesktopConnectionModal } from './DesktopConnectionModal';
+import { RegistrationWizard } from './RegistrationWizard';
 import { pharmaApi } from '../services/pharmaApi';
 import {
-  CalendarMode,
   LoginResponse,
-  PaperSize,
   PublicStoreProfileDto,
   TerminalDto,
 } from '../types';
@@ -85,23 +84,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Self-serve pharmacy onboarding state
-  const [regForm, setRegForm] = useState({
-    pharmacyName: '',
-    ownerName: '',
-    username: '',
-    email: '',
-    password: '',
-    quickPin: '',
-    drugLicenseNo: '',
-    taxId: '',
-    address: '',
-    phone: '',
-    currencySymbol: 'Rs',
-    calendarMode: 'AD_ONLY' as CalendarMode,
-    receiptPaperSize: '80MM' as PaperSize,
-  });
-
   const isPlatformSlug = (slug: string) => {
     const clean = slug.trim().toLowerCase();
     return clean === 'platform' || clean === 'pharmaflow-platform';
@@ -153,36 +135,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
-  const handleRegisterSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      const response = await pharmaApi.registerPharmacy({
-        ...regForm,
-        pharmacyName: regForm.pharmacyName.trim(),
-        ownerName: regForm.ownerName.trim(),
-        username: regForm.username.trim(),
-        email: regForm.email.trim(),
-        quickPin: regForm.quickPin.trim() ? regForm.quickPin.trim() : null,
-        drugLicenseNo: regForm.drugLicenseNo.trim(),
-        taxId: regForm.taxId.trim(),
-        address: regForm.address.trim(),
-        phone: regForm.phone.trim(),
-        currencySymbol: regForm.currencySymbol.trim() || 'Rs',
-      });
-      onLoggedIn(response);
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('Unable to register pharmacy workspace.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const applyPreset = (preset: {
     tenantSlug: string;
     username: string;
@@ -206,10 +158,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const isPlatformMode = isPlatformSlug(tenantSlug);
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
+    <div className="min-h-screen overflow-y-auto py-8 px-4 bg-[#F8FAFC] flex flex-col items-center justify-start sm:justify-center">
       <div
-        className={`w-full ${
-          entryMode === 'register' ? 'max-w-[560px]' : 'max-w-[460px]'
+        className={`my-auto w-full shrink-0 ${
+          entryMode === 'register' ? 'max-w-[600px]' : 'max-w-[460px]'
         } bg-white border border-[#E2E8F0] rounded-lg p-6 sm:p-7`}
       >
         <div className="flex flex-col items-center text-center mb-5">
@@ -302,170 +254,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
         )}
 
         {entryMode === 'register' ? (
-          <form onSubmit={handleRegisterSubmit} className="space-y-3 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Pharmacy Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={regForm.pharmacyName}
-                  onChange={(e) => setRegForm({ ...regForm, pharmacyName: e.target.value })}
-                  placeholder="Himalayan Meds"
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Owner Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={regForm.ownerName}
-                  onChange={(e) => setRegForm({ ...regForm, ownerName: e.target.value })}
-                  placeholder="Dr. Sita Sharma"
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Admin Username *</label>
-                <input
-                  type="text"
-                  required
-                  minLength={3}
-                  value={regForm.username}
-                  onChange={(e) => setRegForm({ ...regForm, username: e.target.value })}
-                  placeholder="sita_admin"
-                  className="w-full px-3 py-2 font-mono-num bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Work Email *</label>
-                <input
-                  type="email"
-                  required
-                  value={regForm.email}
-                  onChange={(e) => setRegForm({ ...regForm, email: e.target.value })}
-                  placeholder="owner@pharmacy.com"
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Password *</label>
-                <input
-                  type="password"
-                  required
-                  minLength={4}
-                  value={regForm.password}
-                  onChange={(e) => setRegForm({ ...regForm, password: e.target.value })}
-                  placeholder="Min 4 chars"
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Quick POS PIN (Optional)</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={10}
-                  value={regForm.quickPin}
-                  onChange={(e) => setRegForm({ ...regForm, quickPin: e.target.value })}
-                  placeholder="e.g. 5566"
-                  className="w-full px-3 py-2 font-mono-num bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Drug License No *</label>
-                <input
-                  type="text"
-                  required
-                  value={regForm.drugLicenseNo}
-                  onChange={(e) => setRegForm({ ...regForm, drugLicenseNo: e.target.value })}
-                  placeholder="DDA-98412"
-                  className="w-full px-3 py-2 font-mono-num bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Tax / VAT / PAN ID *</label>
-                <input
-                  type="text"
-                  required
-                  value={regForm.taxId}
-                  onChange={(e) => setRegForm({ ...regForm, taxId: e.target.value })}
-                  placeholder="PAN-30192831"
-                  className="w-full px-3 py-2 font-mono-num bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Phone Number *</label>
-                <input
-                  type="text"
-                  required
-                  value={regForm.phone}
-                  onChange={(e) => setRegForm({ ...regForm, phone: e.target.value })}
-                  placeholder="+977 9800000000"
-                  className="w-full px-3 py-2 font-mono-num bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Currency Symbol *</label>
-                <input
-                  type="text"
-                  required
-                  maxLength={12}
-                  value={regForm.currencySymbol}
-                  onChange={(e) => setRegForm({ ...regForm, currencySymbol: e.target.value })}
-                  placeholder="Rs / $ / ₹"
-                  className="w-full px-3 py-2 font-mono-num bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-[#334155] mb-1">Store Address *</label>
-                <input
-                  type="text"
-                  required
-                  value={regForm.address}
-                  onChange={(e) => setRegForm({ ...regForm, address: e.target.value })}
-                  placeholder="Street, City, Postal Code"
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Calendar Mode *</label>
-                <select
-                  value={regForm.calendarMode}
-                  onChange={(e) =>
-                    setRegForm({ ...regForm, calendarMode: e.target.value as CalendarMode })
-                  }
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                >
-                  <option value="AD_ONLY">AD Only (Gregorian)</option>
-                  <option value="BS_AND_AD">BS + AD Dual Calendar</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Receipt Paper *</label>
-                <select
-                  value={regForm.receiptPaperSize}
-                  onChange={(e) =>
-                    setRegForm({ ...regForm, receiptPaperSize: e.target.value as PaperSize })
-                  }
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
-                >
-                  <option value="80MM">80mm Thermal</option>
-                  <option value="58MM">58mm Compact</option>
-                  <option value="A4">A4 Full Invoice</option>
-                </select>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full mt-2 py-2.5 px-4 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-sm font-medium rounded-md transition-colors cursor-pointer"
-            >
-              {loading ? 'Provisioning Workspace...' : 'Create Pharmacy & Launch POS'}
-            </button>
-          </form>
+          <RegistrationWizard
+            disabled={desktopStatus?.state === 'STARTING'}
+            onRegistered={onLoggedIn}
+            onError={setError}
+          />
         ) : (
           <>
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -557,11 +350,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     Active Terminal
                   </label>
                   <div className="relative">
-                    <Monitor className="w-4 h-4 text-[#94A3B8] absolute left-3 top-2.5" />
+                    <Monitor className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <select
                       value={terminalCode}
                       onChange={(e) => setTerminalCode(e.target.value)}
-                      className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
+                      className="w-full appearance-none pl-10 pr-9 py-2 text-sm bg-white border border-[#CBD5E1] rounded-md focus:outline-none focus:border-[#0F766E]"
                     >
                       {terminals.length > 0 ? (
                         terminals.map((t) => (
@@ -577,6 +370,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         </>
                       )}
                     </select>
+                    <ChevronDown className="w-4 h-4 text-[#94A3B8] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </div>
                 </div>
               )}

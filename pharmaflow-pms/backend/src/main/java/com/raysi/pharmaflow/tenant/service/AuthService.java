@@ -36,6 +36,8 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final TenantService tenantService;
+    private final RegistrationOtpService registrationOtpService;
+    private final UsernameAvailabilityService usernameAvailabilityService;
     private final JdbcTemplate jdbcTemplate;
 
     public AuthService(
@@ -46,6 +48,8 @@ public class AuthService {
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             TenantService tenantService,
+            RegistrationOtpService registrationOtpService,
+            UsernameAvailabilityService usernameAvailabilityService,
             JdbcTemplate jdbcTemplate
     ) {
         this.tenantRepository = tenantRepository;
@@ -55,6 +59,8 @@ public class AuthService {
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.tenantService = tenantService;
+        this.registrationOtpService = registrationOtpService;
+        this.usernameAvailabilityService = usernameAvailabilityService;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -167,9 +173,57 @@ public class AuthService {
     @Transactional
     public TenantDtos.LoginResponse registerPharmacy(TenantDtos.RegisterPharmacyRequest request) {
         String email = request.email().trim().toLowerCase(Locale.ROOT);
-        if (tenantRepository.existsByEmailIgnoreCase(email)) {
+        if (tenantRepository.existsByEmailIgnoreCase(email) || userAccountRepository.existsByEmailIgnoreCase(email)) {
             throw new BusinessRuleException("DUPLICATE_TENANT_EMAIL", "A pharmacy is already registered with email: " + email);
         }
+
+        String username = UsernameAvailabilityService.normalize(request.username());
+        TenantDtos.UsernameCheckResponse usernameCheck = usernameAvailabilityService.checkUsername(username);
+        if (!usernameCheck.validFormat()) {
+            throw new BusinessRuleException("INVALID_USERNAME", usernameCheck.reason());
+        }
+        if (!usernameCheck.available()) {
+            throw new BusinessRuleException("USERNAME_TAKEN", "Username @" + username + " is already taken.");
+        }
+
+        String password = request.password();
+        if (password.length() < 8
+                || !password.chars().anyMatch(Character::isLetter)
+                || !password.chars().anyMatch(Character::isDigit)) {
+            throw new BusinessRuleException(
+                    "WEAK_PASSWORD",
+                    "Password must be at least 8 characters long and include both letters and numbers."
+            );
+        }
+        if (!password.equals(request.confirmPassword())) {
+            throw new BusinessRuleException("PASSWORD_MISMATCH", "Password and Confirm Password do not match.");
+        }
+
+        String pin = request.quickPin().trim();
+        if (!pin.matches("^\\d{4,6}$")) {
+            throw new BusinessRuleException("INVALID_PIN", "Quick POS PIN must be 4 to 6 numeric digits.");
+        }
+        if (!pin.equals(request.confirmQuickPin().trim())) {
+            throw new BusinessRuleException("PIN_MISMATCH", "Quick POS PIN and Confirm PIN do not match.");
+        }
+
+        String drugLicense = request.drugLicenseNo().trim();
+        if (!drugLicense.equalsIgnoreCase(request.confirmDrugLicenseNo().trim())) {
+            throw new BusinessRuleException(
+                    "LICENSE_MISMATCH",
+                    "Drug License Number and Confirmation do not match."
+            );
+        }
+
+        String taxId = request.taxId().trim();
+        if (!taxId.equalsIgnoreCase(request.confirmTaxId().trim())) {
+            throw new BusinessRuleException(
+                    "TAX_ID_MISMATCH",
+                    "Tax / VAT / PAN ID and Confirmation do not match."
+            );
+        }
+
+        registrationOtpService.consumeVerifiedEmailToken(email, request.emailVerificationToken());
 
         String slug = generateUniqueSlug(request.pharmacyName());
         UUID tenantId = UUID.randomUUID();
@@ -180,8 +234,8 @@ public class AuthService {
         tenant.setTenantSlug(slug);
         tenant.setPharmacyName(request.pharmacyName().trim());
         tenant.setLegalEntityName(request.pharmacyName().trim());
-        tenant.setDrugLicenseNo(request.drugLicenseNo().trim());
-        tenant.setTaxId(request.taxId().trim());
+        tenant.setDrugLicenseNo(drugLicense);
+        tenant.setTaxId(taxId);
         tenant.setAddress(request.address().trim());
         tenant.setPhone(request.phone().trim());
         tenant.setEmail(email);
@@ -196,8 +250,8 @@ public class AuthService {
         settings.setLegalName(request.pharmacyName().trim());
         settings.setTagline("Clinical Pharmacy & Inventory Care");
         settings.setLogoUrl("/logo.svg");
-        settings.setLicenseNumber(request.drugLicenseNo().trim());
-        settings.setTaxRegistrationNo(request.taxId().trim());
+        settings.setLicenseNumber(drugLicense);
+        settings.setTaxRegistrationNo(taxId);
         settings.setAddress(request.address().trim());
         settings.setPhone(request.phone().trim());
         settings.setEmail(email);
@@ -215,15 +269,15 @@ public class AuthService {
                 tenantId
         );
 
+        String counterDisplay = request.initialCounterName() != null && !request.initialCounterName().isBlank()
+                ? request.initialCounterName().trim()
+                : "Main Counter";
         Terminal defaultTerminal = terminalRepository.save(
-                new Terminal(tenantId, "Counter-1", "Front POS Counter 1", TerminalType.POS_COUNTER)
+                new Terminal(tenantId, "Counter-1", counterDisplay, TerminalType.HYBRID, request.receiptPaperSize())
         );
 
-        String username = request.username().trim().toLowerCase(Locale.ROOT);
-        String passwordHash = passwordEncoder.encode(request.password());
-        String pinHash = request.quickPin() != null && !request.quickPin().isBlank()
-                ? passwordEncoder.encode(request.quickPin().trim())
-                : null;
+        String passwordHash = passwordEncoder.encode(password);
+        String pinHash = passwordEncoder.encode(pin);
 
         UserAccount owner = userAccountRepository.save(new UserAccount(
                 tenantId,
@@ -234,6 +288,7 @@ public class AuthService {
                 pinHash,
                 UserRole.ADMIN
         ));
+        usernameAvailabilityService.registerUsername(username);
 
         Long ownerId = owner.getId() != null ? owner.getId() : 0L;
         AuthenticatedUser principal = new AuthenticatedUser(

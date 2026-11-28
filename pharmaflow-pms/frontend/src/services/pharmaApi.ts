@@ -47,6 +47,10 @@ import {
   UpsertMedicineRequest,
   UserAccountDto,
   UserRole,
+  UsernameBloomSnapshotDto,
+  UsernameCheckResponse,
+  SendOtpResponse,
+  VerifyOtpResponse,
 } from '../types';
 
 export const pharmaApi = {
@@ -69,6 +73,20 @@ export const pharmaApi = {
     terminalCode?: string;
     tenantSlug?: string;
   }) => apiClient.post<LoginResponse>('/api/v1/auth/login', payload),
+
+  sendRegistrationOtp: (email: string) =>
+    apiClient.post<SendOtpResponse>('/api/v1/auth/send-registration-otp', { email }),
+
+  verifyRegistrationOtp: (email: string, otp: string) =>
+    apiClient.post<VerifyOtpResponse>('/api/v1/auth/verify-registration-otp', { email, otp }),
+
+  getUsernameBloomSnapshot: () =>
+    apiClient.get<UsernameBloomSnapshotDto>('/api/v1/auth/username-bloom-snapshot'),
+
+  checkUsernameAvailability: (username: string) =>
+    apiClient.get<UsernameCheckResponse>(
+      `/api/v1/auth/check-username?username=${encodeURIComponent(username)}`
+    ),
 
   registerPharmacy: (payload: RegisterPharmacyRequest) =>
     apiClient.post<LoginResponse>('/api/v1/auth/register-pharmacy', payload),
