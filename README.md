@@ -100,7 +100,19 @@ pnpm dev
 
 Vite proxies `/api/*` requests directly to `http://localhost:8080`.
 
-### 4. Expose via Cloudflare Tunnel (Optional Remote Browser Testing)
+### 4. Build Native Universal macOS Desktop App & DMG (Apple Silicon M1–M4+ & Intel)
+
+```bash
+cd pharmaflow-pms/frontend
+pnpm build:macos
+# Outputs:
+# - src-tauri/target/universal-apple-darwin/release/bundle/macos/PharmaFlow.app
+# - src-tauri/target/universal-apple-darwin/release/bundle/dmg/PharmaFlow_1.0.0_universal.dmg
+```
+
+Supports **Mode A (Main Server Mac)** with bundled Java 25 `jlink` JRE + auto-managed local PostgreSQL (`~/Library/Application Support/com.raysi.pharmaflow/pgdata`) and **Mode B (Secondary LAN Counter)** connecting over Wi-Fi/LAN.
+
+### 5. Expose via Cloudflare Tunnel (Optional Remote Browser Testing)
 
 ```bash
 cloudflared tunnel --url http://localhost:5173

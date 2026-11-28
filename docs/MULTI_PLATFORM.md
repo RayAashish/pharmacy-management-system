@@ -48,9 +48,15 @@ pharmaflow-pms/frontend/src/platform/
 
 ---
 
-## Adding Native Tauri v2 Commands Later
+## Native macOS Tauri v2 Desktop Shell (`src-tauri`)
 
-When introducing a `src-tauri/` native shell for Desktop or Mobile:
-1. Keep all React components unchanged—they already depend solely on `storageAdapter`, `printerAdapter`, and `apiClient`.
-2. Register the target-specific Rust commands (`macos_print_receipt`, `windows_print_receipt`, `linux_print_receipt`, `android_print_receipt`, `ios_print_receipt`, and the corresponding file export commands) in the Tauri v2 host binary.
-3. Because `desktopFactory.ts` and `mobileFactory.ts` gracefully fall back to the web adapters whenever a native IPC command is not yet registered, the frontend runs seamlessly in standard browsers, desktop webviews, and mobile webviews alike.
+The macOS Desktop build (`universal-apple-darwin`) lives in `pharmaflow-pms/frontend/src-tauri/` and includes:
+- **Self-Contained Runtime Preparation (`pharmaflow-pms/scripts/prepare-macos-runtime.sh`)**: Packages `pharmaflow-backend.jar` and builds a minimal `jlink` Java 25 JRE into `src-tauri/resources/jre/`.
+- **Dual Operating Modes**:
+  - **Mode A (Main Server Mac)**: Supervises local PostgreSQL (`~/Library/Application Support/com.raysi.pharmaflow/pgdata` initialized via `initdb`) and launches the Spring Boot JAR on a local port (`18080` default), shutting both down cleanly on quit.
+  - **Mode B (Secondary LAN Counter)**: Connects directly over LAN (`http://192.168.x.x:8080` or `:18080`) without spawning local DB or backend processes.
+- **Native macOS Printing & System Tray**: Registers `list_system_printers`, `print_raw_escpos` (`lp -d <printer> -o raw`), `macos_print_receipt` (native print sheet with `@page` 80mm/58mm/A4 fallback), window state persistence, `Cmd+F`/`Cmd+H`/`Cmd+P` POS shortcuts, and menu bar tray actions (`Open POS Window`, `Trigger Backup Now`, `Quit PharmaFlow`).
+- **Unsigned Local Testing Note**: After mounting the generated `.dmg` on another Mac, clear the macOS quarantine attribute if Gatekeeper warns about an unsigned developer build:
+  ```bash
+  xattr -cr /Applications/PharmaFlow.app
+  ```

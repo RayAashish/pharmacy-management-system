@@ -18,3 +18,15 @@ pharmaflow-pms/backups/*.json
 *.pfbackup
 *.pfbackup.enc
 *.dump
+
+# Tauri Desktop build artifacts & bundled runtimes (regenerated via scripts/prepare-macos-runtime.sh)
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/jre/
+src-tauri/resources/*.jar
+pharmaflow-pms/frontend/src-tauri/target/
+pharmaflow-pms/frontend/src-tauri/gen/
+pharmaflow-pms/frontend/src-tauri/resources/jre/
+pharmaflow-pms/frontend/src-tauri/resources/*.jar
+*.dmg
+*.app/

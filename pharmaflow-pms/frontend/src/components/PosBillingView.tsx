@@ -604,31 +604,37 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     }
   };
 
-  // Global keyboard shortcuts for POS speed
+  // Global keyboard shortcuts for POS speed (supports Windows/Linux F-keys & macOS Cmd+F/H/P)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+      const cmdOrCtrl = e.metaKey || e.ctrlKey;
+      const keyLower = e.key.toLowerCase();
 
-      if (e.key === 'F2' || (e.key === '/' && !inInput)) {
+      if (e.key === 'F2' || (e.key === '/' && !inInput) || (cmdOrCtrl && keyLower === 'f')) {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
-      } else if (e.key === 'F4') {
+      } else if (e.key === 'F4' || (cmdOrCtrl && keyLower === 'h')) {
         e.preventDefault();
-        void handleHoldBill();
+        if (!previewBill) {
+          void handleHoldBill();
+        }
       } else if (e.key === 'F9') {
         e.preventDefault();
         setShowHeldDrawer((prev) => !prev);
-      } else if (e.key === 'F12') {
-        e.preventDefault();
-        void handleFinalizeBill();
+      } else if (e.key === 'F12' || (cmdOrCtrl && keyLower === 'p')) {
+        if (!previewBill) {
+          e.preventDefault();
+          void handleFinalizeBill();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleHoldBill, handleFinalizeBill]);
+  }, [handleHoldBill, handleFinalizeBill, previewBill]);
 
   return (
     <div className="max-w-[1920px] mx-auto p-3 sm:p-4">
@@ -665,7 +671,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                     setSearchDropdownOpen(true);
                   }}
                   onKeyDown={handleSearchKeyDown}
-                  placeholder="Scan barcode or search Brand Name, Generic Salt, SKU... (Press / or F2)"
+                  placeholder="Scan barcode or search Brand Name, Generic Salt, SKU... (/, Cmd+F, or F2)"
                   className="w-full pl-9 pr-9 py-2 text-sm bg-[#F8FAFC] border border-[#CBD5E1] rounded-md focus:bg-white focus:outline-none focus:border-[#0F766E]"
                 />
                 {searchQuery && (

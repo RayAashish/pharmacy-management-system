@@ -9,11 +9,13 @@ import {
   Package,
   Receipt,
   Settings,
+  Server,
   ShieldCheck,
   Truck,
   Users,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { DesktopRuntimeStatus } from '../platform/tauriBridge';
 import {
   ActiveShiftStatusDto,
   BackupOverviewDto,
@@ -44,6 +46,8 @@ interface TopBarProps {
   backupOverview: BackupOverviewDto | null;
   shiftStatus: ActiveShiftStatusDto | null;
   onOpenShiftModal: () => void;
+  desktopStatus?: DesktopRuntimeStatus | null;
+  onOpenDesktopSettings?: () => void;
   onLogout: () => void;
 }
 
@@ -59,6 +63,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   backupOverview,
   shiftStatus,
   onOpenShiftModal,
+  desktopStatus,
+  onOpenDesktopSettings,
   onLogout,
 }) => {
   const isSuperAdmin = user.role === 'SUPER_ADMIN';
@@ -163,6 +169,23 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Activity className="w-3 h-3 text-[#64748B]" />
             <span>{healthLabel}</span>
           </div>
+
+          {/* Native Desktop Host / LAN Client Switcher Pill */}
+          {desktopStatus && onOpenDesktopSettings && (
+            <button
+              type="button"
+              onClick={onOpenDesktopSettings}
+              title={desktopStatus.message}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium text-[#334155] cursor-pointer"
+            >
+              <Server className="w-3 h-3 text-[#0F766E]" />
+              <span className="hidden lg:inline">
+                {desktopStatus.mode === 'STANDALONE'
+                  ? `Host :${desktopStatus.backendPort ?? 18080}`
+                  : 'LAN Client'}
+              </span>
+            </button>
+          )}
 
           {/* Shift / Z-Report Trigger */}
           {!isSuperAdmin && (

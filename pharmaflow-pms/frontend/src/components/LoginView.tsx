@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, KeyRound, Lock, Monitor, User, UserPlus } from 'lucide-react';
+import { Building2, KeyRound, Lock, Monitor, Server, User, UserPlus } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { DesktopConnectionModal } from './DesktopConnectionModal';
 import { pharmaApi } from '../services/pharmaApi';
 import {
   CalendarMode,
@@ -10,9 +11,12 @@ import {
   TerminalDto,
 } from '../types';
 import { ApiError } from '../platform/apiClient';
+import { DesktopRuntimeStatus } from '../platform/tauriBridge';
 
 interface LoginViewProps {
   onLoggedIn: (response: LoginResponse) => void;
+  desktopStatus?: DesktopRuntimeStatus | null;
+  onDesktopStatusChanged?: (next: DesktopRuntimeStatus) => void;
 }
 
 const DEMO_ACCOUNTS = [
@@ -63,8 +67,13 @@ const SAAS_DEMO_ACCOUNTS = [
   },
 ];
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLoggedIn }) => {
+export const LoginView: React.FC<LoginViewProps> = ({
+  onLoggedIn,
+  desktopStatus,
+  onDesktopStatusChanged,
+}) => {
   const [entryMode, setEntryMode] = useState<'signin' | 'register'>('signin');
+  const [showDesktopModal, setShowDesktopModal] = useState(false);
   const [profile, setProfile] = useState<PublicStoreProfileDto | null>(null);
   const [terminals, setTerminals] = useState<TerminalDto[]>([]);
   const [tenantSlug, setTenantSlug] = useState('kenish-medico');
@@ -112,8 +121,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoggedIn }) => {
   }, [terminalCode]);
 
   useEffect(() => {
-    void loadWorkspaceContext('kenish-medico');
-  }, []);
+    void loadWorkspaceContext(tenantSlug);
+  }, [desktopStatus?.state, desktopStatus?.serverUrl]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,6 +224,37 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoggedIn }) => {
                 : (profile?.tagline || 'Clinical Pharmacy Point-of-Sale & Inventory')}
           </p>
         </div>
+
+        {/* Desktop Runtime Connection Bar (macOS App Only) */}
+        {desktopStatus && (
+          <div
+            className={`mb-4 px-3 py-2 rounded-md border text-[11px] flex items-center justify-between gap-2 ${
+              desktopStatus.state === 'ERROR'
+                ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                : desktopStatus.state === 'STARTING'
+                  ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                  : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#334155]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Server className="w-3.5 h-3.5 shrink-0 text-[#0F766E]" />
+              <div className="truncate font-mono-num">
+                {desktopStatus.mode === 'STANDALONE'
+                  ? desktopStatus.state === 'READY'
+                    ? `Host :${desktopStatus.backendPort ?? 18080} · PG Ready`
+                    : desktopStatus.message
+                  : `LAN Client -> ${desktopStatus.serverUrl}`}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDesktopModal(true)}
+              className="shrink-0 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0F172A] font-sans font-medium cursor-pointer"
+            >
+              Mode / LAN
+            </button>
+          </div>
+        )}
 
         {/* Mode Switcher */}
         <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-[#F1F5F9] border border-[#E2E8F0] mb-5 text-xs font-medium">
@@ -538,14 +578,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoggedIn }) => {
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || desktopStatus?.state === 'STARTING'}
                 className="w-full py-2.5 px-4 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-sm font-medium rounded-md transition-colors cursor-pointer"
               >
-                {loading
-                  ? 'Signing in...'
-                  : isPlatformMode
-                    ? 'Open SaaS Control Plane'
-                    : 'Sign In to Terminal'}
+                {desktopStatus?.state === 'STARTING'
+                  ? 'Booting Local Server...'
+                  : loading
+                    ? 'Signing in...'
+                    : isPlatformMode
+                      ? 'Open SaaS Control Plane'
+                      : 'Sign In to Terminal'}
               </button>
             </form>
 
@@ -603,6 +645,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoggedIn }) => {
           </>
         )}
       </div>
+
+      {showDesktopModal && desktopStatus && (
+        <DesktopConnectionModal
+          status={desktopStatus}
+          onStatusChanged={(next) => {
+            onDesktopStatusChanged?.(next);
+          }}
+          onClose={() => setShowDesktopModal(false)}
+        />
+      )}
     </div>
   );
 };

@@ -10,6 +10,6 @@ export function createMacosPlatformRuntime(): PlatformRuntime {
     storageNamespace: 'pharmaflow.macos.',
     printCommand: 'macos_print_receipt',
     saveFileCommand: 'macos_save_export_file',
-    defaultServerUrl: 'http://localhost:8080',
+    defaultServerUrl: 'http://127.0.0.1:18080',
   });
 }

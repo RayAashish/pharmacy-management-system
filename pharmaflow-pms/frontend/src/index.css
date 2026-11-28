@@ -57,6 +57,8 @@
     box-shadow: none !important;
     background: #FFFFFF !important;
     color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   html[data-print-paper="80MM"] #pharmaflow-printable-receipt {
     width: 80mm !important;

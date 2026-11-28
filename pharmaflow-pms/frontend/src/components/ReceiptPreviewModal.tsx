@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Printer, X } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { printerAdapter } from '../platform/printer';
@@ -17,12 +17,25 @@ export const ReceiptPreviewModal: React.FC<ReceiptPreviewModalProps> = ({ bill, 
   const currency = settings.currencySymbol || '$';
   const dateDisplay = formatDualDate(bill.finalizedAt ?? bill.createdAt, settings.calendarMode);
 
-  const handlePrint = async () => {
+  const handlePrint = useCallback(async () => {
     await printerAdapter.printActiveReceipt({
       paperSize,
       documentTitle: bill.invoiceNumber ?? `Bill-${bill.id}`,
     });
-  };
+  }, [paperSize, bill.invoiceNumber, bill.id]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        void handlePrint();
+      } else if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handlePrint, onClose]);
 
   const isA4 = paperSize === 'A4';
   const containerWidth =

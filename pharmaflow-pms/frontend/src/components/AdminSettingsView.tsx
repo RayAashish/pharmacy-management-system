@@ -11,11 +11,13 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Server,
   Settings,
   Users,
   X,
 } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
+import { DesktopRuntimeStatus } from '../platform/tauriBridge';
 import { pharmaApi } from '../services/pharmaApi';
 import {
   BackupOverviewDto,
@@ -34,12 +36,16 @@ interface AdminSettingsViewProps {
   storeSettings: StoreSettingsDto;
   onSettingsUpdated: (updated: StoreSettingsDto) => void;
   onTerminalsUpdated: (terminals: TerminalDto[]) => void;
+  desktopStatus?: DesktopRuntimeStatus | null;
+  onOpenDesktopSettings?: () => void;
 }
 
 export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   storeSettings,
   onSettingsUpdated,
   onTerminalsUpdated,
+  desktopStatus,
+  onOpenDesktopSettings,
 }) => {
   const [form, setForm] = useState({
     storeName: storeSettings.storeName,
@@ -284,6 +290,36 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {desktopStatus && (
+        <div className="bg-white border border-[#E2E8F0] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <Server className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <div className="min-w-0">
+              <div className="font-semibold text-[#0F172A]">
+                macOS Desktop Runtime ·{' '}
+                {desktopStatus.mode === 'STANDALONE'
+                  ? 'Mode A: Standalone Local Server'
+                  : 'Mode B: Secondary Counter LAN Client'}
+              </div>
+              <div className="font-mono-num text-[11px] text-[#64748B] truncate">
+                API: {desktopStatus.serverUrl}
+                {desktopStatus.localLanUrl ? ` · LAN Clients: ${desktopStatus.localLanUrl}` : ''}
+                {' · '}Printer: {desktopStatus.defaultPrinter ?? 'Native Print Sheet (80mm/58mm/A4)'}
+              </div>
+            </div>
+          </div>
+          {onOpenDesktopSettings && (
+            <button
+              type="button"
+              onClick={onOpenDesktopSettings}
+              className="px-3 py-1.5 rounded border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#F1F5F9] font-medium text-[#0F172A] cursor-pointer"
+            >
+              Configure Server & Printers
+            </button>
+          )}
         </div>
       )}
 

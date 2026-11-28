@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://127.0.0.1:15432/pharmaflow}
+    username: ${SPRING_DATASOURCE_USERNAME:pharmaflow}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 16
+      minimum-idle: 2
+
+logging:
+  file:
+    name: ${PHARMAFLOW_LOG_FILE:}
