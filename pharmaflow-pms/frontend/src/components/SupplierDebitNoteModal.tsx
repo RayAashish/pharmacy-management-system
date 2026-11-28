@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Printer, X } from 'lucide-react';
-import { BrandLogo } from './BrandLogo';
+import { StoreLogo } from './StoreLogo';
 import { printerAdapter } from '../platform/printer';
 import { PaperSize, SupplierReturnDto } from '../types';
 import { formatDualDate } from '../utils/dateCalendar';
@@ -80,7 +80,7 @@ export const SupplierDebitNoteModal: React.FC<SupplierDebitNoteModalProps> = ({
           >
             <div className="flex items-start justify-between border-b border-[#CBD5E1] pb-4 mb-4">
               <div className="flex items-center gap-3">
-                <BrandLogo size={56} />
+                <StoreLogo logoUrl={settings.logoUrl} storeName={settings.storeName} size={56} />
                 <div>
                   <div className="text-base font-bold uppercase">{settings.storeName}</div>
                   <div className="text-[10px] text-[#475569]">{settings.legalName}</div>

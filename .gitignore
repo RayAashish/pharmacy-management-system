@@ -11,6 +11,9 @@ dist/
 .env.*
 !.env.example
 backups/
+uploads/
+pharmaflow-pms/uploads/
+pharmaflow-pms/backend/uploads/
 pharmaflow-pms/backups/*
 !pharmaflow-pms/backups/.gitkeep
 pharmaflow-pms/backups/*.sql

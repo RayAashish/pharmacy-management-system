@@ -4,6 +4,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -46,6 +47,24 @@ public class Tenant {
     @Column(name = "status", nullable = false, length = 20)
     private String status = "ACTIVE";
 
+    @Column(name = "trial_ends_at")
+    private @Nullable Instant trialEndsAt;
+
+    @Column(name = "max_terminals", nullable = false)
+    private int maxTerminals = 5;
+
+    @Column(name = "max_staff_seats", nullable = false)
+    private int maxStaffSeats = 10;
+
+    @Column(name = "ai_scanner_enabled", nullable = false)
+    private boolean aiScannerEnabled = true;
+
+    @Column(name = "multi_cloud_backup_enabled", nullable = false)
+    private boolean multiCloudBackupEnabled = true;
+
+    @Column(name = "suspension_reason", length = 400)
+    private @Nullable String suspensionReason;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -73,6 +92,18 @@ public class Tenant {
     public void setSubscriptionTier(String subscriptionTier) { this.subscriptionTier = subscriptionTier; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public @Nullable Instant getTrialEndsAt() { return trialEndsAt; }
+    public void setTrialEndsAt(@Nullable Instant trialEndsAt) { this.trialEndsAt = trialEndsAt; }
+    public int getMaxTerminals() { return maxTerminals; }
+    public void setMaxTerminals(int maxTerminals) { this.maxTerminals = maxTerminals; }
+    public int getMaxStaffSeats() { return maxStaffSeats; }
+    public void setMaxStaffSeats(int maxStaffSeats) { this.maxStaffSeats = maxStaffSeats; }
+    public boolean isAiScannerEnabled() { return aiScannerEnabled; }
+    public void setAiScannerEnabled(boolean aiScannerEnabled) { this.aiScannerEnabled = aiScannerEnabled; }
+    public boolean isMultiCloudBackupEnabled() { return multiCloudBackupEnabled; }
+    public void setMultiCloudBackupEnabled(boolean multiCloudBackupEnabled) { this.multiCloudBackupEnabled = multiCloudBackupEnabled; }
+    public @Nullable String getSuspensionReason() { return suspensionReason; }
+    public void setSuspensionReason(@Nullable String suspensionReason) { this.suspensionReason = suspensionReason; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 }

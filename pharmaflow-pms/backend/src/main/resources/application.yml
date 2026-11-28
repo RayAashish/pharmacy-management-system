@@ -6,6 +6,10 @@ spring:
   threads:
     virtual:
       enabled: true
+  servlet:
+    multipart:
+      max-file-size: 15MB
+      max-request-size: 20MB
   jpa:
     open-in-view: false
     hibernate:
@@ -42,6 +46,9 @@ pharmaflow:
   backup:
     local-dir: ${PHARMAFLOW_BACKUP_DIR:auto}
     encryption-master-key: ${BACKUP_ENCRYPTION_MASTER_KEY:}
+    auto-debounce-ms: ${PHARMAFLOW_BACKUP_DEBOUNCE_MS:3000}
+    auto-max-wait-ms: ${PHARMAFLOW_BACKUP_MAX_WAIT_MS:15000}
+    max-local-snapshots: ${PHARMAFLOW_BACKUP_MAX_LOCAL:15}
     providers:
       r2:
         enabled: ${R2_ENABLED:false}
@@ -64,3 +71,8 @@ pharmaflow:
         bucket: ${AWS_S3_BUCKET:pharmaflow-aws-backups}
         access-key: ${AWS_S3_ACCESS_KEY:}
         secret-key: ${AWS_S3_SECRET_KEY:}
+  ai:
+    gemini-api-key: ${GEMINI_API_KEY:}
+    default-model: gemini-2.5-flash
+  upload:
+    dir: ${PHARMAFLOW_UPLOAD_DIR:auto}

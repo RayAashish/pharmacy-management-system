@@ -20,3 +20,8 @@ pharmaflow:
     from: PharmaFlow Security <test@pharmaflow.local>
   backup:
     local-dir: target/test-backups
+    auto-debounce-ms: 120
+    auto-max-wait-ms: 400
+    max-local-snapshots: 15
+  upload:
+    dir: target/test-uploads

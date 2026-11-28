@@ -27,4 +27,5 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
             @Param("actionType") AuditLogEvent.@Nullable AuditActionType actionType,
             @Param("q") String q
     );
+    List<AuditLog> findTop25ByTenantIdAndEntityIdOrderByCreatedAtDesc(UUID tenantId, String entityId);
 }

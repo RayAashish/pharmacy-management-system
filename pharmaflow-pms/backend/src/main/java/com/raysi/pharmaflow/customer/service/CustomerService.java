@@ -12,6 +12,13 @@ public interface CustomerService {
 
     List<CustomerDtos.CustomerDto> listCustomers(@Nullable String q);
 
+    List<CustomerDtos.CustomerDto> listCustomers(
+            @Nullable String q,
+            @Nullable String sortBy,
+            @Nullable String sortDir,
+            @Nullable String filter
+    );
+
     CustomerDtos.CustomerDto getCustomer(Long id);
 
     CustomerDtos.CustomerDto createCustomer(CustomerDtos.UpsertCustomerRequest request);

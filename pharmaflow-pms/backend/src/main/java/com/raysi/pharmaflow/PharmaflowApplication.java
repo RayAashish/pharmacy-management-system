@@ -12,6 +12,7 @@ import java.util.List;
 public class PharmaflowApplication {
 
     public static void main(String[] args) {
+        System.setProperty("java.awt.headless", "true");
         loadLocalDotEnv();
         SpringApplication.run(PharmaflowApplication.class, args);
     }

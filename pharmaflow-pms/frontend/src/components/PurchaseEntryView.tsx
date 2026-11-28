@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Printer, RotateCcw, Save, Trash2, Truck, UserPlus, X } from 'lucide-react';
+import { Plus, Printer, RotateCcw, Save, Sparkles, Trash2, Truck, UserPlus, X } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
 import {
@@ -12,6 +12,7 @@ import {
   SupplierReturnDto,
   UserRole,
 } from '../types';
+import { AiInvoiceScannerWorkbench } from './AiInvoiceScannerWorkbench';
 import { SupplierDebitNoteModal } from './SupplierDebitNoteModal';
 import { formatMoney, round2 } from '../utils/formatters';
 
@@ -62,7 +63,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const currency = storeSettings.currencySymbol || '$';
   const canWrite = userRole === 'ADMIN' || userRole === 'PHARMACIST';
 
-  const [tab, setTab] = useState<'receive' | 'returns'>('receive');
+  const [tab, setTab] = useState<'receive' | 'ai-scan' | 'returns'>('receive');
 
   const [suppliers, setSuppliers] = useState<SupplierDto[]>([]);
   const [catalog, setCatalog] = useState<MedicineItemDto[]>([]);
@@ -326,6 +327,16 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setTab('ai-scan')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded cursor-pointer ${
+              tab === 'ai-scan' ? 'bg-[#0F766E] text-white' : 'text-[#475569] hover:bg-[#F8FAFC]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Scan / Upload Bill (AI)</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('returns')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded cursor-pointer ${
               tab === 'returns' ? 'bg-[#0F766E] text-white' : 'text-[#475569] hover:bg-[#F8FAFC]'
@@ -363,7 +374,23 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         </div>
       )}
 
-      {tab === 'receive' ? (
+      {tab === 'ai-scan' ? (
+        <AiInvoiceScannerWorkbench
+          storeSettings={storeSettings}
+          suppliers={suppliers}
+          catalog={catalog}
+          canWrite={canWrite}
+          onFeedback={setFeedback}
+          onCommitted={async (created) => {
+            setFeedback({
+              kind: 'success',
+              text: `AI-Verified Purchase ${created.invoiceNumber} posted (${created.items.length} batch lines updated atomically).`,
+            });
+            setTab('receive');
+            await loadData();
+          }}
+        />
+      ) : tab === 'receive' ? (
         <>
           {/* Parallel Purchase Invoice Entry Form */}
           <form onSubmit={handleSavePurchase} className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">

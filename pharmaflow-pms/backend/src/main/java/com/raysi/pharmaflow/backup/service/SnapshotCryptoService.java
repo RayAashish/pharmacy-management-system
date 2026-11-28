@@ -88,6 +88,16 @@ public class SnapshotCryptoService {
         }
     }
 
+    public String encryptSecret(String plaintext) {
+        byte[] encrypted = compressAndEncrypt(plaintext.getBytes(StandardCharsets.UTF_8));
+        return java.util.Base64.getEncoder().encodeToString(encrypted);
+    }
+
+    public String decryptSecret(String base64Ciphertext) {
+        byte[] raw = java.util.Base64.getDecoder().decode(base64Ciphertext);
+        return new String(decryptAndDecompress(raw), StandardCharsets.UTF_8);
+    }
+
     public String sha256Hex(byte[] data) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");

@@ -41,6 +41,10 @@ public class JwtService {
     }
 
     public IssuedToken issueToken(AuthenticatedUser user) {
+        return issueToken(user, 1);
+    }
+
+    public IssuedToken issueToken(AuthenticatedUser user, int tokenVersion) {
         Instant now = Instant.now();
         Instant expiresAt = now.plus(expirationHours, ChronoUnit.HOURS);
 
@@ -52,6 +56,7 @@ public class JwtService {
         claims.put("name", user.fullName());
         claims.put("role", user.role());
         claims.put("term", user.terminalCode());
+        claims.put("ver", tokenVersion);
         claims.put("iat", now.getEpochSecond());
         claims.put("exp", expiresAt.getEpochSecond());
 
@@ -105,6 +110,19 @@ public class JwtService {
             return new AuthenticatedUser(uid, tenantId, tenantSlug, username, fullName, role, terminal);
         } catch (Exception ex) {
             return null;
+        }
+    }
+
+    public int extractTokenVersion(String token) {
+        try {
+            String[] parts = token.split("\\.");
+            if (parts.length != 3) return 1;
+            byte[] decoded = URL_DECODER.decode(parts[1]);
+            Map<String, Object> claims = objectMapper.readValue(decoded, new TypeReference<>() {});
+            Object verObj = claims.get("ver");
+            return verObj instanceof Number n ? n.intValue() : 1;
+        } catch (Exception ex) {
+            return 1;
         }
     }
 

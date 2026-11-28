@@ -102,12 +102,56 @@ export class HttpApiClient implements ApiClient {
     return parsed as T;
   }
 
+  resolveUrl(path: string): string {
+    if (!path) return '';
+    if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:')) {
+      return path;
+    }
+    if (path.startsWith('/api/')) {
+      const base = this.urlResolver.resolveBaseUrl();
+      return `${base}${path}`;
+    }
+    return path;
+  }
+
   get<T>(path: string): Promise<T> {
     return this.request<T>('GET', path);
   }
 
   post<T>(path: string, body?: unknown): Promise<T> {
     return this.request<T>('POST', path, body);
+  }
+
+  async postMultipart<T>(path: string, formData: FormData): Promise<T> {
+    const base = this.urlResolver.resolveBaseUrl();
+    const response = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: this.buildHeaders(false),
+      body: formData,
+    });
+    const text = await response.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
+    }
+    if (!response.ok) {
+      const errObj = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as {
+        code?: string;
+        message?: string;
+        fieldErrors?: Record<string, string>;
+      };
+      throw new ApiError(
+        response.status,
+        errObj.code ?? `HTTP_${response.status}`,
+        errObj.message ?? `Upload failed (${response.status})`,
+        errObj.fieldErrors
+      );
+    }
+    return parsed as T;
   }
 
   put<T>(path: string, body?: unknown): Promise<T> {

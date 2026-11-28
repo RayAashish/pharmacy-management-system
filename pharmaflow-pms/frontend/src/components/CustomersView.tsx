@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   CreditCard,
   Plus,
   Printer,
@@ -34,6 +36,9 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
 }) => {
   const currency = storeSettings.currencySymbol || '$';
   const [query, setQuery] = useState('');
+  const [sortBy, setSortBy] = useState<'balance' | 'name' | 'creditLimit' | 'availableCredit' | 'createdAt' | 'lastActivity'>('balance');
+  const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
+  const [khataFilter, setKhataFilter] = useState<'ALL' | 'DUE' | 'NEAR_LIMIT' | 'CHRONIC'>('ALL');
   const [customers, setCustomers] = useState<CustomerDto[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [ledger, setLedger] = useState<CustomerLedgerDto | null>(null);
@@ -60,7 +65,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const loadCustomers = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await pharmaApi.listCustomers(query.trim());
+      const list = await pharmaApi.listCustomers(query.trim(), sortBy, sortDir, khataFilter);
       setCustomers(list);
       if (selectedId == null && list.length > 0) {
         setSelectedId(list[0].id);
@@ -73,7 +78,12 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [query, selectedId]);
+  }, [query, sortBy, sortDir, khataFilter, selectedId]);
+
+  const totalOutstanding = useMemo(
+    () => customers.reduce((sum, c) => sum + (c.creditBalance > 0 ? c.creditBalance : 0), 0),
+    [customers]
+  );
 
   const loadLedger = useCallback(async (id: number) => {
     try {
@@ -188,7 +198,16 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
             </button>
           </div>
 
-          <div className="p-2.5 border-b border-[#E2E8F0]">
+          <div className="p-2.5 border-b border-[#E2E8F0] space-y-2">
+            <div className="flex items-center justify-between px-2 py-1.5 rounded bg-[#F0FDFA] border border-[#99F6E4]">
+              <span className="text-[11px] font-medium text-[#0F766E]">
+                Total Receivables ({customers.length})
+              </span>
+              <span className="font-mono-num font-bold text-[#0F766E]">
+                {formatMoney(totalOutstanding, currency)}
+              </span>
+            </div>
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-2" />
               <input
@@ -198,6 +217,71 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 placeholder="Search name, phone, chronic condition..."
                 className="w-full pl-8 pr-3 py-1.5 border border-[#CBD5E1] rounded bg-white focus:outline-none focus:border-[#0F766E]"
               />
+            </div>
+
+            {/* Sort Dropdown + Asc/Desc Toggle */}
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Sort Customers"
+                value={sortBy}
+                onChange={(e) => {
+                  const val = e.target.value as typeof sortBy;
+                  setSortBy(val);
+                  if (val === 'name') setSortDir('ASC');
+                  else setSortDir('DESC');
+                }}
+                className="flex-1 px-2 py-1.5 border border-[#CBD5E1] rounded bg-white text-[11px] font-medium text-[#0F172A]"
+              >
+                <option value="balance">Sort: Highest Due Balance</option>
+                <option value="name">Sort: Customer Name</option>
+                <option value="creditLimit">Sort: Credit Limit</option>
+                <option value="availableCredit">Sort: Available Credit Remaining</option>
+                <option value="createdAt">Sort: Date Added</option>
+                <option value="lastActivity">Sort: Last Transaction Date</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setSortDir((d) => (d === 'DESC' ? 'ASC' : 'DESC'))}
+                title={`Toggle sort direction (currently ${sortDir})`}
+                className="inline-flex items-center gap-1 px-2 py-1.5 border border-[#CBD5E1] rounded bg-white hover:bg-[#F8FAFC] text-[11px] font-mono-num font-medium cursor-pointer"
+              >
+                {sortDir === 'DESC' ? (
+                  <>
+                    <ArrowDownWideNarrow className="w-3.5 h-3.5 text-[#0F766E]" />
+                    <span>Desc</span>
+                  </>
+                ) : (
+                  <>
+                    <ArrowUpNarrowWide className="w-3.5 h-3.5 text-[#0F766E]" />
+                    <span>Asc</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Quick Filter Pills */}
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  { id: 'ALL', label: 'All' },
+                  { id: 'DUE', label: 'Has Due (>0)' },
+                  { id: 'NEAR_LIMIT', label: 'Near Limit (>=80%)' },
+                  { id: 'CHRONIC', label: 'Chronic Patients' },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setKhataFilter(pill.id)}
+                  className={`px-2 py-1 rounded text-[10px] font-semibold border cursor-pointer transition-colors ${
+                    khataFilter === pill.id
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:border-[#CBD5E1]'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
             </div>
           </div>
 

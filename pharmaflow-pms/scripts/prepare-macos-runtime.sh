@@ -43,8 +43,8 @@ JDEPS_MODULES="$("$JAVA_HOME_25/bin/jdeps" \
   --class-path "$UNPACK_DIR/BOOT-INF/lib/*" \
   "$UNPACK_DIR/BOOT-INF/classes")"
 
-EXTRA_MODULES="jdk.crypto.ec,java.naming,java.xml,jdk.zipfs,java.management,java.sql"
-ALL_MODULES="$JDEPS_MODULES,$EXTRA_MODULES"
+EXTRA_MODULES="jdk.crypto.ec,java.naming,java.xml,jdk.zipfs,java.management,java.sql,java.desktop,java.net.http"
+ALL_MODULES="$(printf '%s,%s\n' "$JDEPS_MODULES" "$EXTRA_MODULES" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd, -)"
 
 mkdir -p "$RESOURCES_DIR"
 rm -rf "$JRE_DIR"

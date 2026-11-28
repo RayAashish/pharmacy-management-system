@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Building2, ChevronDown, KeyRound, Lock, Monitor, Server, User, UserPlus } from 'lucide-react';
-import { BrandLogo } from './BrandLogo';
+import { StoreLogo } from './StoreLogo';
 import { DesktopConnectionModal } from './DesktopConnectionModal';
+import { ForgotAdminPasswordModal } from './ForgotAdminPasswordModal';
 import { RegistrationWizard } from './RegistrationWizard';
 import { pharmaApi } from '../services/pharmaApi';
 import {
@@ -73,6 +74,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 }) => {
   const [entryMode, setEntryMode] = useState<'signin' | 'register'>('signin');
   const [showDesktopModal, setShowDesktopModal] = useState(false);
+  const [showForgotModal, setShowForgotModal] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [profile, setProfile] = useState<PublicStoreProfileDto | null>(null);
   const [terminals, setTerminals] = useState<TerminalDto[]>([]);
   const [tenantSlug, setTenantSlug] = useState('kenish-medico');
@@ -165,7 +168,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
         } bg-white border border-[#E2E8F0] rounded-lg p-6 sm:p-7`}
       >
         <div className="flex flex-col items-center text-center mb-5">
-          <BrandLogo size={76} className="mb-3" />
+          <StoreLogo
+            logoUrl={entryMode === 'register' || isPlatformMode ? '/logo.svg' : profile?.logoUrl}
+            storeName={profile?.storeName}
+            size={76}
+            className="mb-3"
+          />
           <h1 className="text-xl font-semibold text-[#0F172A] tracking-tight">
             {entryMode === 'register'
               ? 'Onboard Your Pharmacy'
@@ -206,9 +214,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <button
               type="button"
               onClick={() => setShowDesktopModal(true)}
-              className="shrink-0 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0F172A] font-sans font-medium cursor-pointer"
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0F172A] font-sans font-medium cursor-pointer"
             >
-              Mode / LAN
+              <Lock className="w-2.5 h-2.5 text-[#0F766E]" />
+              <span>Mode / LAN</span>
             </button>
           </div>
         )}
@@ -246,6 +255,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <span>Register New Pharmacy</span>
           </button>
         </div>
+
+        {notice && (
+          <div className="mb-4 px-3 py-2 rounded border border-[#A7F3D0] bg-[#ECFDF5] text-xs font-medium text-[#047857]">
+            {notice}
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 px-3 py-2 rounded border border-[#FECACA] bg-[#FEF2F2] text-xs font-medium text-[#B91C1C]">
@@ -307,13 +322,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <label className="text-xs font-medium text-[#334155]">
                     {authMode === 'password' ? 'Password' : 'Quick PIN'}
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setAuthMode(authMode === 'password' ? 'pin' : 'password')}
-                    className="text-[11px] font-medium text-[#0F766E] hover:underline cursor-pointer"
-                  >
-                    Use {authMode === 'password' ? '4-Digit Quick PIN' : 'Password'}
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotModal(true)}
+                      className="text-[11px] font-medium text-[#64748B] hover:text-[#0F766E] hover:underline cursor-pointer"
+                    >
+                      Forgot Admin Password / PIN?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAuthMode(authMode === 'password' ? 'pin' : 'password')}
+                      className="text-[11px] font-medium text-[#0F766E] hover:underline cursor-pointer"
+                    >
+                      Use {authMode === 'password' ? '4-Digit Quick PIN' : 'Password'}
+                    </button>
+                  </div>
                 </div>
                 {authMode === 'password' ? (
                   <div className="relative">
@@ -448,10 +472,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {showDesktopModal && desktopStatus && (
         <DesktopConnectionModal
           status={desktopStatus}
+          isAuthenticated={false}
+          tenantSlug={tenantSlug}
           onStatusChanged={(next) => {
             onDesktopStatusChanged?.(next);
           }}
           onClose={() => setShowDesktopModal(false)}
+        />
+      )}
+
+      {showForgotModal && (
+        <ForgotAdminPasswordModal
+          defaultTenantSlug={isPlatformMode ? '' : tenantSlug}
+          onClose={() => setShowForgotModal(false)}
+          onRecovered={(msg) => {
+            setError(null);
+            setNotice(msg);
+          }}
         />
       )}
     </div>

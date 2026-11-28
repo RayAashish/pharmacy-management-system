@@ -2,6 +2,7 @@ package com.raysi.pharmaflow.tenant.security;
 
 import com.raysi.pharmaflow.common.security.AuthenticatedUser;
 import com.raysi.pharmaflow.common.security.TenantContext;
+import com.raysi.pharmaflow.tenant.repository.UserAccountRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,9 +20,14 @@ import java.io.IOException;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
+    private final UserAccountRepository userAccountRepository;
 
-    public JwtAuthenticationFilter(JwtService jwtService) {
+    public JwtAuthenticationFilter(
+            JwtService jwtService,
+            UserAccountRepository userAccountRepository
+    ) {
         this.jwtService = jwtService;
+        this.userAccountRepository = userAccountRepository;
     }
 
     @Override
@@ -38,14 +44,20 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String terminalIdHeader = request.getHeader("X-Terminal-Id");
                 AuthenticatedUser principal = jwtService.parseAndValidate(token, terminalHeader);
                 if (principal != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-                    var authToken = new UsernamePasswordAuthenticationToken(
-                            principal,
-                            null,
-                            principal.authorities()
-                    );
-                    SecurityContextHolder.getContext().setAuthentication(authToken);
-                    TenantContext.set(principal.tenantId(), principal.tenantSlug());
-                    TenantContext.setTerminalId(parseOptionalLong(terminalIdHeader));
+                    @Nullable Integer currentVer = principal.id() > 0
+                            ? userAccountRepository.findActiveSessionTokenVersion(principal.id())
+                            : Integer.valueOf(1);
+                    int tokenVer = jwtService.extractTokenVersion(token);
+                    if (currentVer != null && currentVer.intValue() == tokenVer) {
+                        var authToken = new UsernamePasswordAuthenticationToken(
+                                principal,
+                                null,
+                                principal.authorities()
+                        );
+                        SecurityContextHolder.getContext().setAuthentication(authToken);
+                        TenantContext.set(principal.tenantId(), principal.tenantSlug());
+                        TenantContext.setTerminalId(parseOptionalLong(terminalIdHeader));
+                    }
                 }
             }
             filterChain.doFilter(request, response);

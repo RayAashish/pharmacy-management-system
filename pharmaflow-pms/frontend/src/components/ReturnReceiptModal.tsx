@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Printer, X } from 'lucide-react';
-import { BrandLogo } from './BrandLogo';
+import { StoreLogo } from './StoreLogo';
 import { printerAdapter } from '../platform/printer';
 import { PaperSize, SalesReturnDto } from '../types';
 import { formatDualDate } from '../utils/dateCalendar';
@@ -87,7 +87,13 @@ export const ReturnReceiptModal: React.FC<ReturnReceiptModalProps> = ({
               }`}
             >
               <div className={isA4 ? 'flex items-center gap-3' : 'flex flex-col items-center'}>
-                <BrandLogo size={isA4 ? 72 : 48} monochrome={!isA4} className={isA4 ? '' : 'mb-1'} />
+                <StoreLogo
+                  logoUrl={settings.logoUrl}
+                  storeName={settings.storeName}
+                  size={isA4 ? 64 : 48}
+                  monochrome={!isA4}
+                  className={isA4 ? '' : 'mb-1'}
+                />
                 <div>
                   <div className={`${isA4 ? 'text-lg' : 'text-sm'} font-bold uppercase`}>
                     {settings.storeName}

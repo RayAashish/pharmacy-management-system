@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   Cloud,
   Database,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
+  KeyRound,
   Lock,
   Monitor,
   Plus,
@@ -13,6 +17,9 @@ import {
   Save,
   Server,
   Settings,
+  ShieldCheck,
+  Sparkles,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -20,6 +27,8 @@ import { ApiError } from '../platform/apiClient';
 import { DesktopRuntimeStatus } from '../platform/tauriBridge';
 import { pharmaApi } from '../services/pharmaApi';
 import {
+  AiScannerSettingsDto,
+  AiScannerTestResponse,
   BackupOverviewDto,
   CalendarMode,
   PaperSize,
@@ -29,6 +38,7 @@ import {
   UserAccountDto,
   UserRole,
 } from '../types';
+import { StoreLogo } from './StoreLogo';
 import { formatDualDate } from '../utils/dateCalendar';
 import { formatBytes } from '../utils/formatters';
 
@@ -83,24 +93,62 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const [editTermType, setEditTermType] = useState<TerminalType>('HYBRID');
   const [editTermPaper, setEditTermPaper] = useState<PaperSize | ''>('');
 
-  // New User form
+  // New User form & Staff Editing / Credential Reset state
   const [newUsername, setNewUsername] = useState('');
+  const [newEmail, setNewEmail] = useState('');
   const [newFullName, setNewFullName] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newPin, setNewPin] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('CASHIER');
 
+  const [editingUserId, setEditingUserId] = useState<number | null>(null);
+  const [editUserFullName, setEditUserFullName] = useState('');
+  const [editUserEmail, setEditUserEmail] = useState('');
+  const [editUserRole, setEditUserRole] = useState<UserRole>('CASHIER');
+  const [editUserActive, setEditUserActive] = useState(true);
+  const [editUserPin, setEditUserPin] = useState('');
+  const [editUserConfirmPin, setEditUserConfirmPin] = useState('');
+  const [savingUserEdit, setSavingUserEdit] = useState(false);
+
+  const [resetTargetUser, setResetTargetUser] = useState<UserAccountDto | null>(null);
+  const [resetAdminCurrentPassword, setResetAdminCurrentPassword] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [resetNewPin, setResetNewPin] = useState('');
+  const [resetConfirmPin, setResetConfirmPin] = useState('');
+  const [resettingCredentials, setResettingCredentials] = useState(false);
+
+  // Logo Uploader state
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  // AI Invoice Scanner Settings state
+  const [aiSettings, setAiSettings] = useState<AiScannerSettingsDto | null>(null);
+  const [aiEnabled, setAiEnabled] = useState(true);
+  const [aiModel, setAiModel] = useState('gemini-2.5-flash');
+  const [aiKeyInput, setAiKeyInput] = useState('');
+  const [showAiKey, setShowAiKey] = useState(false);
+  const [clearCustomAiKey, setClearCustomAiKey] = useState(false);
+  const [savingAi, setSavingAi] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<AiScannerTestResponse | null>(null);
+
   const loadAdminData = useCallback(async () => {
     try {
-      const [bk, terms, usr] = await Promise.all([
+      const [bk, terms, usr, ai] = await Promise.all([
         pharmaApi.getBackups(),
         pharmaApi.listTerminals(),
         pharmaApi.listUsers(),
+        pharmaApi.getAiSettings().catch(() => null),
       ]);
       setBackups(bk);
       setTerminals(terms);
       setUsers(usr);
       onTerminalsUpdated(terms);
+      if (ai) {
+        setAiSettings(ai);
+        setAiEnabled(ai.aiScannerEnabled);
+        setAiModel(ai.preferredVisionModel || 'gemini-2.5-flash');
+      }
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -235,20 +283,113 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     }
   };
 
+  const handleLogoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setFeedback({ kind: 'error', text: 'Logo file exceeds 2 MB limit.' });
+      return;
+    }
+    setUploadingLogo(true);
+    setFeedback(null);
+    try {
+      const updated = await pharmaApi.uploadLogo(file);
+      setForm((prev) => ({ ...prev, logoUrl: updated.logoUrl }));
+      onSettingsUpdated(updated);
+      setFeedback({ kind: 'success', text: `Uploaded custom store logo for "${updated.storeName}".` });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to upload store logo',
+      });
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const handleResetLogo = async () => {
+    setUploadingLogo(true);
+    setFeedback(null);
+    try {
+      const updated = await pharmaApi.resetLogo();
+      setForm((prev) => ({ ...prev, logoUrl: updated.logoUrl }));
+      onSettingsUpdated(updated);
+      setFeedback({ kind: 'success', text: 'Restored default PharmaFlow geometric logo.' });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to reset store logo',
+      });
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const handleSaveAiSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAi(true);
+    setFeedback(null);
+    try {
+      const updated = await pharmaApi.updateAiSettings({
+        aiScannerEnabled: aiEnabled,
+        geminiApiKey: aiKeyInput.trim() || null,
+        clearCustomKey: clearCustomAiKey,
+        preferredVisionModel: aiModel,
+      });
+      setAiSettings(updated);
+      setAiKeyInput('');
+      setClearCustomAiKey(false);
+      setAiTestResult(null);
+      setFeedback({
+        kind: 'success',
+        text: 'Saved tenant AI Invoice Scanner settings (Gemini API key encrypted with AES-256-GCM).',
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to save AI settings',
+      });
+    } finally {
+      setSavingAi(false);
+    }
+  };
+
+  const handleTestAiKey = async () => {
+    setTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const res = await pharmaApi.testAiSettings(aiKeyInput.trim() || null);
+      setAiTestResult(res);
+    } catch (err) {
+      setAiTestResult({
+        ok: false,
+        source: 'ERROR',
+        model: aiModel,
+        message: err instanceof ApiError ? err.message : 'Gemini connectivity test failed',
+      });
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       await pharmaApi.createUser({
         username: newUsername.trim(),
+        email: newEmail.trim() || null,
         fullName: newFullName.trim(),
         password: newPassword,
         pin: newPin.trim() || null,
         role: newRole,
       });
       setNewUsername('');
+      setNewEmail('');
       setNewFullName('');
       setNewPassword('');
       setNewPin('');
+      setFeedback({ kind: 'success', text: `Created staff account @${newUsername.trim()}.` });
       await loadAdminData();
     } catch (err) {
       setFeedback({
@@ -262,6 +403,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     try {
       await pharmaApi.updateUser(u.id, {
         fullName: u.fullName,
+        email: u.email,
         role: u.role,
         active: !u.active,
         password: null,
@@ -273,6 +415,96 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         kind: 'error',
         text: err instanceof ApiError ? err.message : 'Failed to update user',
       });
+    }
+  };
+
+  const openEditUser = (u: UserAccountDto) => {
+    setEditingUserId(u.id);
+    setEditUserFullName(u.fullName);
+    setEditUserEmail(u.email ?? '');
+    setEditUserRole(u.role);
+    setEditUserActive(u.active);
+    setEditUserPin('');
+    setEditUserConfirmPin('');
+  };
+
+  const handleSaveEditUser = async (u: UserAccountDto) => {
+    if (editUserPin.trim() && editUserPin.trim() !== editUserConfirmPin.trim()) {
+      setFeedback({ kind: 'error', text: 'Staff Quick PIN and confirmation PIN must match.' });
+      return;
+    }
+    setSavingUserEdit(true);
+    setFeedback(null);
+    try {
+      const updated = await pharmaApi.updateUser(u.id, {
+        fullName: editUserFullName.trim(),
+        email: editUserEmail.trim() || null,
+        role: editUserRole,
+        active: editUserActive,
+        password: null,
+        pin: editUserPin.trim() || null,
+        confirmPin: editUserPin.trim() ? editUserConfirmPin.trim() : null,
+      });
+      setEditingUserId(null);
+      setFeedback({ kind: 'success', text: `Updated staff account @${updated.username}.` });
+      await loadAdminData();
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to save staff account changes',
+      });
+    } finally {
+      setSavingUserEdit(false);
+    }
+  };
+
+  const openResetCredentialsModal = (u: UserAccountDto) => {
+    setResetTargetUser(u);
+    setResetAdminCurrentPassword('');
+    setResetNewPassword('');
+    setResetConfirmPassword('');
+    setResetNewPin('');
+    setResetConfirmPin('');
+  };
+
+  const handleSubmitResetCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTargetUser) return;
+    if (!resetNewPassword.trim() && !resetNewPin.trim()) {
+      setFeedback({ kind: 'error', text: 'Enter a new password or a new Quick PIN to reset.' });
+      return;
+    }
+    if (resetNewPassword.trim() && resetNewPassword !== resetConfirmPassword) {
+      setFeedback({ kind: 'error', text: 'New password and confirmation do not match.' });
+      return;
+    }
+    if (resetNewPin.trim() && resetNewPin.trim() !== resetConfirmPin.trim()) {
+      setFeedback({ kind: 'error', text: 'New Quick PIN and confirmation do not match.' });
+      return;
+    }
+    setResettingCredentials(true);
+    setFeedback(null);
+    try {
+      const updated = await pharmaApi.resetStaffCredentials(resetTargetUser.id, {
+        adminCurrentPassword: resetAdminCurrentPassword,
+        newPassword: resetNewPassword.trim() || null,
+        confirmNewPassword: resetNewPassword.trim() ? resetConfirmPassword : null,
+        newPin: resetNewPin.trim() || null,
+        confirmNewPin: resetNewPin.trim() ? resetConfirmPin.trim() : null,
+      });
+      setResetTargetUser(null);
+      setFeedback({
+        kind: 'success',
+        text: `Reset credentials for @${updated.username}. Prior sessions have been revoked.`,
+      });
+      await loadAdminData();
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Credential reset failed',
+      });
+    } finally {
+      setResettingCredentials(false);
     }
   };
 
@@ -376,15 +608,43 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
               />
             </div>
-            <div>
-              <label className="block font-medium text-[#334155] mb-1">Logo URL *</label>
-              <input
-                type="text"
-                required
-                value={form.logoUrl}
-                onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
-                className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-              />
+            <div className="sm:col-span-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <StoreLogo logoUrl={form.logoUrl} storeName={form.storeName} size={44} />
+                <div className="min-w-0">
+                  <div className="font-semibold text-[#0F172A]">Store Brand Logo</div>
+                  <div className="text-[11px] font-mono-num text-[#64748B] truncate max-w-[260px]">
+                    {form.logoUrl === '/logo.svg' ? 'Default PharmaFlow clinical SVG mark' : form.logoUrl}
+                  </div>
+                  <div className="text-[10px] text-[#64748B]">
+                    PNG, JPG, SVG or WEBP up to 2 MB · Shown in header & printed 80mm/58mm/A4 receipts
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-medium cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingLogo ? 'Uploading...' : 'Upload Logo File'}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/svg+xml,image/webp"
+                    disabled={uploadingLogo}
+                    onChange={(e) => void handleLogoFileSelected(e)}
+                    className="hidden"
+                  />
+                </label>
+                {form.logoUrl !== '/logo.svg' && (
+                  <button
+                    type="button"
+                    disabled={uploadingLogo}
+                    onClick={() => void handleResetLogo()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-xs font-medium text-[#334155] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset to Default</span>
+                  </button>
+                )}
+              </div>
             </div>
             <div>
               <label className="block font-medium text-[#334155] mb-1">Pharmacy License No. *</label>
@@ -693,6 +953,154 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         </div>
       </div>
 
+      {/* AI Purchase Invoice Scanner Settings */}
+      <form
+        onSubmit={handleSaveAiSettings}
+        className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden"
+      >
+        <div className="px-4 py-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[#0F766E]" />
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#334155]">
+                Hybrid AI Purchase Invoice Scanner (PDFBox + Gemini Vision)
+              </h3>
+              <p className="text-[10px] text-[#64748B]">
+                Each pharmacy key is encrypted at rest via AES-256-GCM and never returned in plain text.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {aiSettings && (
+              <>
+                <span className="font-mono-num px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-[#334155]">
+                  Scans this month: <strong>{aiSettings.monthlyScanCount}</strong>
+                </span>
+                <span
+                  className={`font-medium px-2 py-0.5 rounded border ${
+                    aiSettings.hasCustomKey
+                      ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                      : aiSettings.usingEnvFallback
+                        ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                        : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#64748B]'
+                  }`}
+                >
+                  {aiSettings.hasCustomKey
+                    ? `Store Key (${aiSettings.maskedKeyHint ?? 'Saved'})`
+                    : aiSettings.usingEnvFallback
+                      ? 'Using Platform .env Fallback Key'
+                      : 'Digital PDFBox Only (No Gemini Key)'}
+                </span>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={testingAi}
+              onClick={() => void handleTestAiKey()}
+              className="px-2.5 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0F172A] font-medium cursor-pointer"
+            >
+              {testingAi ? 'Testing...' : 'Test Gemini Key'}
+            </button>
+            <button
+              type="submit"
+              disabled={savingAi}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded bg-[#0F766E] hover:bg-[#115E59] text-white font-medium cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingAi ? 'Saving...' : 'Save AI Settings'}</span>
+            </button>
+          </div>
+        </div>
+
+        {aiSettings && !aiSettings.platformEnabled && (
+          <div className="px-4 py-2 bg-[#FFFBEB] border-b border-[#FDE68A] text-[11px] text-[#B45309] font-medium">
+            Platform Super Admin currently disabled AI Scanner quota for this pharmacy workspace. Digital PDFs remain available where allowed, or contact platform support.
+          </div>
+        )}
+
+        <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
+          <div className="md:col-span-3">
+            <label className="flex items-center gap-2 font-medium text-[#0F172A] cursor-pointer py-1.5">
+              <input
+                type="checkbox"
+                checked={aiEnabled}
+                onChange={(e) => setAiEnabled(e.target.checked)}
+                className="accent-[#0F766E]"
+              />
+              <span>Enable AI Scanner for Pharmacy</span>
+            </label>
+          </div>
+
+          <div className="md:col-span-3">
+            <label className="block font-medium text-[#334155] mb-1">Preferred Gemini Model</label>
+            <select
+              value={aiModel}
+              onChange={(e) => setAiModel(e.target.value)}
+              className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white font-mono-num"
+            >
+              <option value="gemini-2.5-flash">gemini-2.5-flash (Fast OCR)</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro (High Precision)</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block font-medium text-[#334155] mb-1">
+              Google AI Studio Gemini API Key {aiSettings?.hasCustomKey ? `(Saved: ${aiSettings.maskedKeyHint})` : ''}
+            </label>
+            <div className="relative">
+              <input
+                type={showAiKey ? 'text' : 'password'}
+                value={aiKeyInput}
+                onChange={(e) => setAiKeyInput(e.target.value)}
+                placeholder={
+                  aiSettings?.hasCustomKey
+                    ? 'Leave blank to keep existing encrypted key'
+                    : 'AIza... (optional; falls back to .env if set)'
+                }
+                className="w-full pl-2.5 pr-8 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+              />
+              <button
+                type="button"
+                onClick={() => setShowAiKey((v) => !v)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                title={showAiKey ? 'Hide key' : 'Show key'}
+              >
+                {showAiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="md:col-span-2">
+            {aiSettings?.hasCustomKey && (
+              <label className="flex items-center gap-1.5 text-[11px] text-[#B91C1C] cursor-pointer py-1.5">
+                <input
+                  type="checkbox"
+                  checked={clearCustomAiKey}
+                  onChange={(e) => setClearCustomAiKey(e.target.checked)}
+                  className="accent-[#B91C1C]"
+                />
+                <span>Clear saved key</span>
+              </label>
+            )}
+          </div>
+
+          {aiTestResult && (
+            <div
+              className={`md:col-span-12 px-3 py-2 rounded border text-xs flex items-center gap-2 ${
+                aiTestResult.ok
+                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                  : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                <strong>[{aiTestResult.source} · {aiTestResult.model}]</strong> {aiTestResult.message}
+              </span>
+            </div>
+          )}
+        </div>
+      </form>
+
       {/* Multi-Counter Terminals & RBAC Staff Management */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Terminals */}
@@ -852,13 +1260,18 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
 
         {/* Users & RBAC */}
         <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center gap-2">
-            <Users className="w-4 h-4 text-[#0F766E]" />
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#334155]">
-              Staff Accounts & RBAC
-            </h3>
+          <div className="px-4 py-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#0F766E]" />
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#334155]">
+                Staff Accounts & RBAC ({users.length})
+              </h3>
+            </div>
+            <span className="text-[10px] text-[#64748B]">
+              Credential reset requires Admin password & invalidates old JWTs
+            </span>
           </div>
-          <form onSubmit={handleCreateUser} className="p-3 border-b border-[#E2E8F0] grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+          <form onSubmit={handleCreateUser} className="p-3 border-b border-[#E2E8F0] grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
             <input
               type="text"
               required
@@ -874,6 +1287,13 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
               value={newFullName}
               onChange={(e) => setNewFullName(e.target.value)}
               placeholder="Full Name"
+              className="px-2 py-1.5 border border-[#CBD5E1] rounded"
+            />
+            <input
+              type="email"
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+              placeholder="Email (optional)"
               className="px-2 py-1.5 border border-[#CBD5E1] rounded"
             />
             <input
@@ -911,32 +1331,266 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             </div>
           </form>
           <div className="divide-y divide-[#E2E8F0] text-xs">
-            {users.map((u) => (
-              <div key={u.id} className="px-4 py-2.5 flex items-center justify-between">
-                <div>
-                  <span className="font-mono-num font-semibold text-[#0F172A]">{u.username}</span>
-                  <span className="text-[#475569] ml-2">{u.fullName}</span>
-                  <span className="ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F766E]">
-                    {u.role}
-                  </span>
+            {users.map((u) => {
+              const isEditing = editingUserId === u.id;
+              return (
+                <div key={u.id} className="px-4 py-2.5">
+                  {isEditing ? (
+                    <div className="space-y-2 bg-[#F8FAFC] p-2.5 rounded border border-[#CBD5E1]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono-num font-semibold text-[#0F172A]">
+                          Editing @{u.username}
+                        </span>
+                        <label className="inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            disabled={u.username === 'admin'}
+                            checked={editUserActive}
+                            onChange={(e) => setEditUserActive(e.target.checked)}
+                            className="accent-[#0F766E]"
+                          />
+                          <span>Account Active</span>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={editUserFullName}
+                          onChange={(e) => setEditUserFullName(e.target.value)}
+                          placeholder="Full Name"
+                          className="px-2 py-1 border border-[#CBD5E1] rounded bg-white"
+                        />
+                        <input
+                          type="email"
+                          value={editUserEmail}
+                          onChange={(e) => setEditUserEmail(e.target.value)}
+                          placeholder="Email address"
+                          className="px-2 py-1 border border-[#CBD5E1] rounded bg-white"
+                        />
+                        <select
+                          value={editUserRole}
+                          onChange={(e) => setEditUserRole(e.target.value as UserRole)}
+                          className="px-2 py-1 border border-[#CBD5E1] rounded bg-white"
+                        >
+                          <option value="CASHIER">CASHIER</option>
+                          <option value="PHARMACIST">PHARMACIST</option>
+                          <option value="ADMIN">ADMIN</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={editUserPin}
+                          onChange={(e) => setEditUserPin(e.target.value)}
+                          placeholder="New Quick PIN (leave blank to keep)"
+                          className="px-2 py-1 font-mono-num border border-[#CBD5E1] rounded bg-white"
+                        />
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={editUserConfirmPin}
+                          onChange={(e) => setEditUserConfirmPin(e.target.value)}
+                          placeholder="Confirm New Quick PIN"
+                          className="px-2 py-1 font-mono-num border border-[#CBD5E1] rounded bg-white"
+                        />
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={savingUserEdit}
+                            onClick={() => void handleSaveEditUser(u)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0F766E] text-white text-[11px] font-medium cursor-pointer"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>{savingUserEdit ? 'Saving...' : 'Save'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingUserId(null)}
+                            className="px-2 py-1 rounded border border-[#CBD5E1] bg-white text-[11px] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono-num font-semibold text-[#0F172A]">{u.username}</span>
+                          <span className="text-[#475569]">{u.fullName}</span>
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F766E]">
+                            {u.role}
+                          </span>
+                          <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-[#E2E8F0] text-[#64748B]">
+                            {u.hasPin ? 'PIN Set' : 'No PIN'}
+                          </span>
+                        </div>
+                        {u.email && (
+                          <div className="text-[10px] text-[#64748B] font-mono-num truncate">
+                            {u.email}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditUser(u)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3 text-[#0F766E]" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openResetCredentialsModal(u)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium text-[#334155] cursor-pointer"
+                        >
+                          <KeyRound className="w-3 h-3 text-[#0F766E]" />
+                          <span>Reset Auth</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={u.username === 'admin'}
+                          onClick={() => void handleToggleUser(u)}
+                          className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
+                            u.active
+                              ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                              : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
+                          }`}
+                        >
+                          {u.active ? 'Active' : 'Inactive'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  disabled={u.username === 'admin'}
-                  onClick={() => void handleToggleUser(u)}
-                  className={`px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
-                    u.active
-                      ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
-                      : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
-                  }`}
-                >
-                  {u.active ? 'Active' : 'Inactive'}
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>
+
+      {/* Admin Re-Auth Staff Password / Quick PIN Reset Modal */}
+      {resetTargetUser && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitResetCredentials}
+            className="bg-white rounded-lg border border-[#CBD5E1] shadow-xl w-full max-w-md overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0F172A]">
+                    Reset Credentials · @{resetTargetUser.username}
+                  </h3>
+                  <p className="text-[11px] text-[#64748B]">
+                    {resetTargetUser.fullName} ({resetTargetUser.role})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetTargetUser(null)}
+                className="text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              <div className="px-3 py-2 rounded bg-[#FFFBEB] border border-[#FDE68A] text-[#B45309]">
+                Admin current password verification is mandatory. Resetting increments token_version and immediately logs out active sessions for this user.
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#334155] mb-1">
+                  Your Current Admin Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={resetAdminCurrentPassword}
+                  onChange={(e) => setResetAdminCurrentPassword(e.target.value)}
+                  placeholder="Enter your current Admin password"
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">New Password</label>
+                  <input
+                    type="password"
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    placeholder="Min 8 chars, letters + numbers"
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Confirm New Password</label>
+                  <input
+                    type="password"
+                    value={resetConfirmPassword}
+                    onChange={(e) => setResetConfirmPassword(e.target.value)}
+                    placeholder="Repeat new password"
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">New Quick PIN (4-6 digits)</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={resetNewPin}
+                    onChange={(e) => setResetNewPin(e.target.value)}
+                    placeholder="Optional"
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Confirm New PIN</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={resetConfirmPin}
+                    onChange={(e) => setResetConfirmPin(e.target.value)}
+                    placeholder="Repeat new PIN"
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetTargetUser(null)}
+                className="px-3 py-1.5 rounded border border-[#CBD5E1] bg-white text-xs font-medium text-[#334155] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={resettingCredentials}
+                className="px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                {resettingCredentials ? 'Resetting...' : 'Verify & Reset Credentials'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

@@ -46,4 +46,12 @@ public class UserAdminController {
     ) {
         return tenantService.updateUser(id, request);
     }
+
+    @PostMapping("/{id}/reset-credentials")
+    public TenantDtos.UserAccountDto resetCredentials(
+            @PathVariable Long id,
+            @Valid @RequestBody TenantDtos.ResetStaffCredentialsRequest request
+    ) {
+        return tenantService.resetStaffCredentials(id, request);
+    }
 }

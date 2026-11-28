@@ -23,7 +23,8 @@ public final class CustomerDtos {
             String chronicNotes,
             boolean active,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            @Nullable Instant lastTransactionAt
     ) {}
 
     public record UpsertCustomerRequest(

@@ -39,6 +39,45 @@ public class AuthController {
         return authService.login(request);
     }
 
+    @PostMapping("/verify-credentials")
+    public TenantDtos.VerifyCredentialsResponse verifyCredentials(
+            @RequestBody TenantDtos.VerifyCredentialsRequest request
+    ) {
+        return authService.verifyCredentials(request);
+    }
+
+    @PostMapping("/send-security-otp")
+    public TenantDtos.SendSecurityOtpResponse sendSecurityOtp() {
+        return authService.sendCurrentUserSecurityOtp();
+    }
+
+    @PostMapping("/change-my-credentials")
+    public TenantDtos.LoginResponse changeMyCredentials(
+            @Valid @RequestBody TenantDtos.ChangeMyCredentialsRequest request
+    ) {
+        return authService.changeMyCredentials(request);
+    }
+
+    @PostMapping("/forgot-password/send-otp")
+    public TenantDtos.SendSecurityOtpResponse forgotPasswordSendOtp(
+            @Valid @RequestBody TenantDtos.ForgotPasswordSendOtpRequest request
+    ) {
+        return authService.sendForgotAdminOtp(request);
+    }
+
+    @PostMapping("/forgot-password/verify-otp")
+    public TenantDtos.ForgotPasswordVerifyOtpResponse forgotPasswordVerifyOtp(
+            @Valid @RequestBody TenantDtos.ForgotPasswordVerifyOtpRequest request
+    ) {
+        return authService.verifyForgotAdminOtp(request);
+    }
+
+    @PostMapping("/forgot-password/reset")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void forgotPasswordReset(@Valid @RequestBody TenantDtos.ForgotPasswordResetRequest request) {
+        authService.resetForgotAdminCredentials(request);
+    }
+
     @PostMapping("/send-registration-otp")
     public TenantDtos.SendOtpResponse sendRegistrationOtp(@Valid @RequestBody TenantDtos.SendOtpRequest request) {
         return registrationOtpService.sendRegistrationOtp(request.email());

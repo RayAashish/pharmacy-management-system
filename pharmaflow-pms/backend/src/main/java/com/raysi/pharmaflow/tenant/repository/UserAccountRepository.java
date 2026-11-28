@@ -1,6 +1,8 @@
 package com.raysi.pharmaflow.tenant.repository;
 
 import com.raysi.pharmaflow.tenant.model.UserAccount;
+import com.raysi.pharmaflow.tenant.model.UserRole;
+import org.jspecify.annotations.Nullable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -16,7 +18,13 @@ public interface UserAccountRepository extends JpaRepository<UserAccount, Long> 
     boolean existsByEmailIgnoreCase(String email);
     List<UserAccount> findByTenantIdOrderByIdAsc(UUID tenantId);
     List<UserAccount> findByUsernameIgnoreCaseOrEmailIgnoreCase(String username, String email);
+    Optional<UserAccount> findFirstByTenantIdAndRoleAndActiveTrueOrderByIdAsc(UUID tenantId, UserRole role);
+    List<UserAccount> findByRoleAndActiveTrue(UserRole role);
     long countByTenantId(UUID tenantId);
+    long countByTenantIdAndActiveTrue(UUID tenantId);
+
+    @Query("SELECT u.tokenVersion FROM UserAccount u JOIN Tenant t ON u.tenantId = t.id WHERE u.id = :id AND u.active = true AND t.status = 'ACTIVE'")
+    @Nullable Integer findActiveSessionTokenVersion(@Param("id") Long id);
 
     @Query(value = "SELECT DISTINCT LOWER(username) FROM users", nativeQuery = true)
     List<String> findAllNormalizedUsernames();

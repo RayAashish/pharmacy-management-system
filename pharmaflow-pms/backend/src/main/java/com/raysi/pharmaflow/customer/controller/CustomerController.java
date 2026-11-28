@@ -28,8 +28,13 @@ public class CustomerController {
     }
 
     @GetMapping
-    public List<CustomerDtos.CustomerDto> listCustomers(@RequestParam(required = false) @Nullable String q) {
-        return customerService.listCustomers(q);
+    public List<CustomerDtos.CustomerDto> listCustomers(
+            @RequestParam(required = false) @Nullable String q,
+            @RequestParam(required = false) @Nullable String sortBy,
+            @RequestParam(required = false) @Nullable String sortDir,
+            @RequestParam(required = false) @Nullable String filter
+    ) {
+        return customerService.listCustomers(q, sortBy, sortDir, filter);
     }
 
     @GetMapping("/{id}")

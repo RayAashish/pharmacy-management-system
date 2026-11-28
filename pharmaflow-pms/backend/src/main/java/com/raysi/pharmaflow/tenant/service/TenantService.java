@@ -40,9 +40,19 @@ public interface TenantService {
 
     TenantDtos.UserAccountDto updateUser(Long id, TenantDtos.UpdateUserRequest request);
 
+    TenantDtos.UserAccountDto resetStaffCredentials(Long id, TenantDtos.ResetStaffCredentialsRequest request);
+
     List<TenantDtos.PlatformTenantSummaryDto> listPlatformTenants();
 
-    TenantDtos.PlatformTenantSummaryDto updateTenantStatus(UUID tenantId, String status);
+    TenantDtos.PlatformControlOverviewDto getPlatformOverview();
+
+    TenantDtos.PlatformTenantDetailDto getPlatformTenantDetails(UUID tenantId);
+
+    TenantDtos.PlatformTenantSummaryDto updateTenantStatus(UUID tenantId, String status, @Nullable String reason);
 
     TenantDtos.PlatformTenantSummaryDto updateTenantTier(UUID tenantId, String tier);
+
+    TenantDtos.PlatformTenantSummaryDto updateTenantControls(UUID tenantId, TenantDtos.UpdateTenantControlsRequest request);
+
+    TenantDtos.SendSecurityOtpResponse dispatchTenantAdminRecoveryOtp(UUID tenantId);
 }

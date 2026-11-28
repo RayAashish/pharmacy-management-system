@@ -165,10 +165,77 @@ public final class TenantDtos {
 
     public record UpdateUserRequest(
             @NotBlank @Size(max = 120) String fullName,
+            @Nullable @Email @Size(max = 160) String email,
             @NotNull UserRole role,
             boolean active,
             @Nullable String password,
+            @Nullable String pin,
+            @Nullable String confirmPin
+    ) {}
+
+    public record ResetStaffCredentialsRequest(
+            @NotBlank String adminCurrentPassword,
+            @Nullable String newPassword,
+            @Nullable String confirmNewPassword,
+            @Nullable String newPin,
+            @Nullable String confirmNewPin
+    ) {}
+
+    public record VerifyCredentialsRequest(
+            @Nullable String username,
+            @Nullable String tenantSlug,
+            @Nullable String password,
             @Nullable String pin
+    ) {}
+
+    public record VerifyCredentialsResponse(
+            boolean verified,
+            String username,
+            UserRole role
+    ) {}
+
+    public record SendSecurityOtpResponse(
+            String maskedEmail,
+            int cooldownSeconds,
+            int expiresInSeconds,
+            String message
+    ) {}
+
+    public record ChangeMyCredentialsRequest(
+            @NotBlank String currentPassword,
+            @Nullable String newPassword,
+            @Nullable String confirmNewPassword,
+            @Nullable String newPin,
+            @Nullable String confirmNewPin,
+            @Nullable String securityOtp
+    ) {}
+
+    public record ForgotPasswordSendOtpRequest(
+            @NotBlank String identifier,
+            @Nullable String tenantSlug
+    ) {}
+
+    public record ForgotPasswordVerifyOtpRequest(
+            @NotBlank String identifier,
+            @Nullable String tenantSlug,
+            @NotBlank @Size(min = 6, max = 6) String otp
+    ) {}
+
+    public record ForgotPasswordVerifyOtpResponse(
+            boolean verified,
+            String maskedEmail,
+            String recoveryToken,
+            Instant expiresAt
+    ) {}
+
+    public record ForgotPasswordResetRequest(
+            @NotBlank String identifier,
+            @Nullable String tenantSlug,
+            @NotBlank String recoveryToken,
+            @NotBlank String newPassword,
+            @NotBlank String confirmNewPassword,
+            @Nullable String newPin,
+            @Nullable String confirmNewPin
     ) {}
 
     public record TerminalDto(
@@ -216,14 +283,58 @@ public final class TenantDtos {
             long invoiceCount,
             @Nullable Instant lastBackupAt,
             @Nullable String lastBackupStatus,
-            Instant createdAt
+            Instant createdAt,
+            int maxTerminals,
+            int maxStaffSeats,
+            @Nullable Instant trialEndsAt,
+            boolean aiScannerEnabled,
+            boolean multiCloudBackupEnabled,
+            @Nullable String suspensionReason,
+            long catalogCount,
+            long salesReturnCount,
+            @Nullable Instant lastActiveAt
+    ) {}
+
+    public record PlatformControlOverviewDto(
+            long totalPharmacies,
+            long activePharmacies,
+            long suspendedPharmacies,
+            long trialPharmacies,
+            long paidPharmacies,
+            long totalActiveTerminals,
+            long invoicesLast24h,
+            double backupCompliancePercent,
+            List<PlatformTenantSummaryDto> tenants
+    ) {}
+
+    public record PlatformTenantDetailDto(
+            PlatformTenantSummaryDto summary,
+            List<TerminalDto> terminals,
+            long activeStaffCount,
+            long totalStaffCount,
+            long catalogCount,
+            long totalInvoices,
+            long totalSalesReturns,
+            @Nullable Instant lastActiveAt,
+            List<com.raysi.pharmaflow.backup.dto.BackupDtos.BackupHistoryDto> backups,
+            List<com.raysi.pharmaflow.compliance.dto.ComplianceDtos.AuditLogDto> platformAuditEvents
     ) {}
 
     public record UpdateTenantStatusRequest(
-            @NotBlank String status
+            @NotBlank String status,
+            @Nullable @Size(max = 400) String reason
     ) {}
 
     public record UpdateTenantTierRequest(
             @NotBlank String subscriptionTier
+    ) {}
+
+    public record UpdateTenantControlsRequest(
+            @NotBlank String subscriptionTier,
+            @Nullable Instant trialEndsAt,
+            int maxTerminals,
+            int maxStaffSeats,
+            boolean aiScannerEnabled,
+            boolean multiCloudBackupEnabled
     ) {}
 }

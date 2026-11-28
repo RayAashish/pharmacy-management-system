@@ -9,5 +9,6 @@ import java.util.UUID;
 
 public interface BackupHistoryRepository extends JpaRepository<BackupHistory, Long> {
     List<BackupHistory> findTop30ByTenantIdOrderByCreatedAtDesc(UUID tenantId);
+    List<BackupHistory> findByTenantIdAndTriggeredByOrderByCreatedAtDesc(UUID tenantId, String triggeredBy);
     Optional<BackupHistory> findByIdAndTenantId(Long id, UUID tenantId);
 }

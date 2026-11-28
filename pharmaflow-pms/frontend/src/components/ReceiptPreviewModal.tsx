@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Printer, X } from 'lucide-react';
-import { BrandLogo } from './BrandLogo';
+import { StoreLogo } from './StoreLogo';
 import { printerAdapter } from '../platform/printer';
 import { PaperSize, SalesBillDto } from '../types';
 import { formatDualDate } from '../utils/dateCalendar';
@@ -96,15 +96,13 @@ export const ReceiptPreviewModal: React.FC<ReceiptPreviewModalProps> = ({ bill, 
             {/* Header */}
             <div className={`${isA4 ? 'flex items-start justify-between border-b border-[#CBD5E1] pb-4 mb-4' : 'text-center border-b border-dashed border-[#94A3B8] pb-3 mb-3'}`}>
               <div className={isA4 ? 'flex items-center gap-3' : 'flex flex-col items-center'}>
-                {settings.logoUrl && settings.logoUrl !== '/logo.svg' ? (
-                  <img
-                    src={settings.logoUrl}
-                    alt={settings.storeName}
-                    className={`${isA4 ? 'w-16 h-16' : 'w-12 h-12'} object-contain mb-1`}
-                  />
-                ) : (
-                  <BrandLogo size={isA4 ? 96 : 56} monochrome={!isA4} className={isA4 ? '' : 'mb-1.5'} />
-                )}
+                <StoreLogo
+                  logoUrl={settings.logoUrl}
+                  storeName={settings.storeName}
+                  size={isA4 ? 72 : 56}
+                  monochrome={!isA4}
+                  className={isA4 ? '' : 'mb-1.5'}
+                />
                 <div>
                   <div className={`${isA4 ? 'text-lg' : 'text-sm'} font-bold tracking-tight uppercase`}>
                     {settings.storeName}

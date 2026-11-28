@@ -44,6 +44,7 @@ import {
   SupplierReturnDto,
   TerminalDto,
   TerminalType,
+  UnitType,
   UpsertMedicineRequest,
   UserAccountDto,
   UserRole,
@@ -51,6 +52,16 @@ import {
   UsernameCheckResponse,
   SendOtpResponse,
   VerifyOtpResponse,
+  AiScannerSettingsDto,
+  AiScannerTestResponse,
+  ScannerStatusDto,
+  InvoiceScanResponse,
+  InvoiceScanLogDto,
+  VerifyCredentialsResponse,
+  SendSecurityOtpResponse,
+  ForgotPasswordVerifyOtpResponse,
+  PlatformControlOverviewDto,
+  PlatformTenantDetailDto,
 } from '../types';
 
 export const pharmaApi = {
@@ -90,6 +101,47 @@ export const pharmaApi = {
 
   registerPharmacy: (payload: RegisterPharmacyRequest) =>
     apiClient.post<LoginResponse>('/api/v1/auth/register-pharmacy', payload),
+
+  verifyCredentials: (payload: {
+    username?: string;
+    tenantSlug?: string;
+    password?: string;
+    pin?: string;
+  }) => apiClient.post<VerifyCredentialsResponse>('/api/v1/auth/verify-credentials', payload),
+
+  sendSecurityOtp: () => apiClient.post<SendSecurityOtpResponse>('/api/v1/auth/send-security-otp'),
+
+  changeMyCredentials: (payload: {
+    currentPassword: string;
+    newPassword?: string | null;
+    confirmNewPassword?: string | null;
+    newPin?: string | null;
+    confirmNewPin?: string | null;
+    securityOtp?: string | null;
+  }) => apiClient.post<LoginResponse>('/api/v1/auth/change-my-credentials', payload),
+
+  sendForgotAdminOtp: (identifier: string, tenantSlug?: string) =>
+    apiClient.post<SendSecurityOtpResponse>('/api/v1/auth/forgot-password/send-otp', {
+      identifier,
+      tenantSlug: tenantSlug || null,
+    }),
+
+  verifyForgotAdminOtp: (identifier: string, otp: string, tenantSlug?: string) =>
+    apiClient.post<ForgotPasswordVerifyOtpResponse>('/api/v1/auth/forgot-password/verify-otp', {
+      identifier,
+      otp,
+      tenantSlug: tenantSlug || null,
+    }),
+
+  resetForgotAdminCredentials: (payload: {
+    identifier: string;
+    tenantSlug?: string;
+    recoveryToken: string;
+    newPassword: string;
+    confirmNewPassword: string;
+    newPin?: string | null;
+    confirmNewPin?: string | null;
+  }) => apiClient.post<void>('/api/v1/auth/forgot-password/reset', payload),
 
   me: () => apiClient.get<UserAccountDto>('/api/v1/auth/me'),
 
@@ -185,6 +237,41 @@ export const pharmaApi = {
       reason?: string;
     }>;
   }) => apiClient.post<SupplierReturnDto>('/api/v1/purchases/returns', payload),
+
+  getScannerStatus: () => apiClient.get<ScannerStatusDto>('/api/v1/purchases/scanner-status'),
+  listScanLogs: () => apiClient.get<InvoiceScanLogDto[]>('/api/v1/purchases/scan-logs'),
+  scanPurchaseInvoice: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiClient.postMultipart<InvoiceScanResponse>('/api/v1/purchases/scan-invoice', fd);
+  },
+  commitScannedPurchase: (payload: {
+    scanId?: string | null;
+    supplierId?: number | null;
+    createNewSupplierName?: string | null;
+    invoiceNumber: string;
+    invoiceDate: string;
+    notes?: string | null;
+    items: Array<{
+      existingMedicineId?: number | null;
+      createNewCatalogItem: boolean;
+      sku?: string | null;
+      brandName?: string | null;
+      genericSalt?: string | null;
+      manufacturer?: string | null;
+      dosageForm?: DosageForm;
+      unitType?: UnitType;
+      unitsPerPack?: number;
+      taxRatePercent?: number;
+      drugSchedule?: DrugSchedule;
+      batchNumber: string;
+      expiryDate: string;
+      packQuantity: number;
+      freePackQuantity: number;
+      purchaseRatePerPack: number;
+      mrpPerPack: number;
+    }>;
+  }) => apiClient.post<PurchaseInvoiceDto>('/api/v1/purchases/commit-scanned', payload),
 
   // Billing
   finalizeBill: (payload: {
@@ -291,6 +378,29 @@ export const pharmaApi = {
     currencySymbol: string;
   }) => apiClient.put<StoreSettingsDto>('/api/v1/settings', payload),
 
+  uploadLogo: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiClient.postMultipart<StoreSettingsDto>('/api/v1/tenant/logo', fd);
+  },
+  resetLogo: async () => {
+    await apiClient.delete('/api/v1/tenant/logo');
+    return apiClient.get<StoreSettingsDto>('/api/v1/settings');
+  },
+
+  getAiSettings: () => apiClient.get<AiScannerSettingsDto>('/api/v1/settings/ai'),
+  updateAiSettings: (payload: {
+    aiScannerEnabled: boolean;
+    geminiApiKey?: string | null;
+    clearCustomKey?: boolean;
+    preferredVisionModel: string;
+  }) => apiClient.put<AiScannerSettingsDto>('/api/v1/settings/ai', payload),
+  testAiSettings: (geminiApiKey?: string | null) =>
+    apiClient.post<AiScannerTestResponse>(
+      '/api/v1/settings/ai/test',
+      geminiApiKey ? { geminiApiKey } : {}
+    ),
+
   listTerminals: (activeOnly = false) =>
     apiClient.get<TerminalDto[]>(`/api/v1/terminals${activeOnly ? '?activeOnly=true' : ''}`),
   createTerminal: (payload: {
@@ -339,8 +449,15 @@ export const pharmaApi = {
   }) => apiClient.post<SalesReturnDto>('/api/v1/returns', payload),
 
   // Customers & Khata
-  listCustomers: (q?: string) =>
-    apiClient.get<CustomerDto[]>(`/api/v1/customers${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  listCustomers: (q?: string, sortBy?: string, sortDir?: 'ASC' | 'DESC', filter?: string) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (sortBy) params.set('sortBy', sortBy);
+    if (sortDir) params.set('sortDir', sortDir);
+    if (filter && filter !== 'ALL') params.set('filter', filter);
+    const qs = params.toString();
+    return apiClient.get<CustomerDto[]>(`/api/v1/customers${qs ? `?${qs}` : ''}`);
+  },
   getCustomer: (id: number) => apiClient.get<CustomerDto>(`/api/v1/customers/${id}`),
   createCustomer: (payload: {
     name: string;
@@ -393,12 +510,25 @@ export const pharmaApi = {
     id: number,
     payload: {
       fullName: string;
+      email?: string | null;
       role: UserRole;
       active: boolean;
-      password: string | null;
-      pin: string | null;
+      password?: string | null;
+      pin?: string | null;
+      confirmPin?: string | null;
     }
   ) => apiClient.put<UserAccountDto>(`/api/v1/users/${id}`, payload),
+
+  resetStaffCredentials: (
+    id: number,
+    payload: {
+      adminCurrentPassword: string;
+      newPassword?: string | null;
+      confirmNewPassword?: string | null;
+      newPin?: string | null;
+      confirmNewPin?: string | null;
+    }
+  ) => apiClient.post<UserAccountDto>(`/api/v1/users/${id}/reset-credentials`, payload),
 
   getBackups: () => apiClient.get<BackupOverviewDto>('/api/v1/backups'),
   triggerBackup: (notes?: string) =>
@@ -410,11 +540,32 @@ export const pharmaApi = {
   restoreBackup: (id: number) => apiClient.post<RestoreResultDto>(`/api/v1/backups/${id}/restore`),
 
   // Platform Super Admin
+  getPlatformOverview: () => apiClient.get<PlatformControlOverviewDto>('/api/v1/platform/overview'),
   listPlatformTenants: () => apiClient.get<PlatformTenantSummaryDto[]>('/api/v1/platform/tenants'),
-  updateTenantStatus: (id: string, status: string) =>
-    apiClient.patch<PlatformTenantSummaryDto>(`/api/v1/platform/tenants/${id}/status`, { status }),
+  getPlatformTenantDetails: (id: string) =>
+    apiClient.get<PlatformTenantDetailDto>(`/api/v1/platform/tenants/${id}/details`),
+  updateTenantStatus: (id: string, status: string, reason?: string) =>
+    apiClient.patch<PlatformTenantSummaryDto>(`/api/v1/platform/tenants/${id}/status`, {
+      status,
+      reason: reason ?? null,
+    }),
   updateTenantTier: (id: string, subscriptionTier: string) =>
     apiClient.patch<PlatformTenantSummaryDto>(`/api/v1/platform/tenants/${id}/tier`, {
       subscriptionTier,
     }),
+  updateTenantControls: (
+    id: string,
+    payload: {
+      subscriptionTier: string;
+      trialEndsAt?: string | null;
+      maxTerminals: number;
+      maxStaffSeats: number;
+      aiScannerEnabled: boolean;
+      multiCloudBackupEnabled: boolean;
+    }
+  ) => apiClient.patch<PlatformTenantSummaryDto>(`/api/v1/platform/tenants/${id}/controls`, payload),
+  forceTenantBackup: (id: string) =>
+    apiClient.post<BackupHistoryDto>(`/api/v1/platform/tenants/${id}/force-backup`),
+  sendTenantAdminRecoveryOtp: (id: string) =>
+    apiClient.post<SendSecurityOtpResponse>(`/api/v1/platform/tenants/${id}/send-admin-recovery-otp`),
 };

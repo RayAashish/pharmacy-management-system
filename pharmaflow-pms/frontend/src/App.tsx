@@ -10,6 +10,7 @@ import { AdminSettingsView } from './components/AdminSettingsView';
 import { PlatformAdminView } from './components/PlatformAdminView';
 import { ShiftZReportModal } from './components/ShiftZReportModal';
 import { DesktopConnectionModal } from './components/DesktopConnectionModal';
+import { ProfileSecurityModal } from './components/ProfileSecurityModal';
 import { ApiError } from './platform/apiClient';
 import { STORAGE_KEYS, storageAdapter } from './platform/storage';
 import {
@@ -58,6 +59,7 @@ export const App: React.FC = () => {
   const [pendingRefillCustomerId, setPendingRefillCustomerId] = useState<number | null>(null);
   const [desktopStatus, setDesktopStatus] = useState<DesktopRuntimeStatus | null>(null);
   const [showDesktopModal, setShowDesktopModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
   const [trayFeedback, setTrayFeedback] = useState<string | null>(null);
 
   const handleLogout = useCallback(() => {
@@ -252,6 +254,7 @@ export const App: React.FC = () => {
         onOpenShiftModal={() => setShowShiftModal(true)}
         desktopStatus={desktopStatus}
         onOpenDesktopSettings={() => setShowDesktopModal(true)}
+        onOpenProfileSecurity={() => setShowProfileModal(true)}
         onLogout={handleLogout}
       />
 
@@ -333,6 +336,9 @@ export const App: React.FC = () => {
       {showDesktopModal && desktopStatus && (
         <DesktopConnectionModal
           status={desktopStatus}
+          isAuthenticated
+          currentUsername={user.username}
+          tenantSlug={user.tenantSlug}
           onStatusChanged={(next) => {
             setDesktopStatus(next);
             if (next.serverUrl) {
@@ -340,6 +346,14 @@ export const App: React.FC = () => {
             }
           }}
           onClose={() => setShowDesktopModal(false)}
+        />
+      )}
+
+      {showProfileModal && (
+        <ProfileSecurityModal
+          user={user}
+          onSessionUpdated={handleLoggedIn}
+          onClose={() => setShowProfileModal(false)}
         />
       )}
     </div>

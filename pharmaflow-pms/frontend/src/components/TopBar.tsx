@@ -4,6 +4,7 @@ import {
   Banknote,
   Building2,
   ClipboardList,
+  Lock,
   LogOut,
   Monitor,
   Package,
@@ -14,7 +15,7 @@ import {
   Truck,
   Users,
 } from 'lucide-react';
-import { BrandLogo } from './BrandLogo';
+import { StoreLogo } from './StoreLogo';
 import { DesktopRuntimeStatus } from '../platform/tauriBridge';
 import {
   ActiveShiftStatusDto,
@@ -48,6 +49,7 @@ interface TopBarProps {
   onOpenShiftModal: () => void;
   desktopStatus?: DesktopRuntimeStatus | null;
   onOpenDesktopSettings?: () => void;
+  onOpenProfileSecurity?: () => void;
   onLogout: () => void;
 }
 
@@ -65,6 +67,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenShiftModal,
   desktopStatus,
   onOpenDesktopSettings,
+  onOpenProfileSecurity,
   onLogout,
 }) => {
   const isSuperAdmin = user.role === 'SUPER_ADMIN';
@@ -114,21 +117,17 @@ export const TopBar: React.FC<TopBarProps> = ({
     <header className="sticky top-0 z-30 bg-white border-b border-[#E2E8F0]">
       <div className="max-w-[1920px] mx-auto px-3 sm:px-4 h-12 flex items-center justify-between gap-2">
         {/* Left: Brand + Store Name */}
-        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-          {storeSettings.logoUrl && storeSettings.logoUrl !== '/logo.svg' ? (
-            <img
-              src={storeSettings.logoUrl}
-              alt={storeSettings.storeName}
-              className="w-6 h-6 rounded object-cover border border-[#E2E8F0]"
-            />
-          ) : (
-            <BrandLogo size={22} />
-          )}
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <StoreLogo
+            logoUrl={isSuperAdmin ? '/logo.svg' : storeSettings.logoUrl}
+            storeName={storeSettings.storeName}
+            size={24}
+          />
           <div className="leading-tight min-w-0">
-            <div className="text-sm font-semibold text-[#0F172A] truncate max-w-[160px] sm:max-w-[200px]">
+            <div className="text-sm font-semibold text-[#0F172A] truncate max-w-[140px] sm:max-w-[170px]">
               {isSuperAdmin ? 'PharmaFlow SaaS Console' : storeSettings.storeName}
             </div>
-            <div className="hidden xl:block text-[10px] text-[#64748B] tracking-wide uppercase">
+            <div className="hidden 2xl:block text-[10px] text-[#64748B] tracking-wide uppercase">
               {isSuperAdmin
                 ? 'MULTI-TENANT PLATFORM CONTROL'
                 : `@${storeSettings.tenantSlug} · FY ${storeSettings.fiscalYearCode} · ${storeSettings.receiptPaperSize}`}
@@ -137,7 +136,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {/* Center: Primary Navigation */}
-        <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
+        <nav className="hidden md:flex flex-1 min-w-0 items-center gap-1 overflow-x-auto px-1">
           {visibleNavItems.map((item) => {
             const active = activeView === item.id;
             return (
@@ -145,7 +144,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectView(item.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
                     : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F8FAFC] border border-transparent'
@@ -159,31 +158,32 @@ export const TopBar: React.FC<TopBarProps> = ({
         </nav>
 
         {/* Right: Health, Shift, Terminal, User */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* Live Health Dot */}
           <div
             title={healthLabel}
-            className="hidden 2xl:inline-flex items-center gap-1.5 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] text-[#475569]"
+            className="hidden 2xl:inline-flex items-center gap-1.5 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] text-[#475569] whitespace-nowrap"
           >
             <span className={`w-2 h-2 rounded-full ${healthDotColor}`} />
             <Activity className="w-3 h-3 text-[#64748B]" />
             <span>{healthLabel}</span>
           </div>
 
-          {/* Native Desktop Host / LAN Client Switcher Pill */}
+          {/* Protected Native Desktop Host / LAN Client Switcher Pill */}
           {desktopStatus && onOpenDesktopSettings && (
             <button
               type="button"
               onClick={onOpenDesktopSettings}
-              title={desktopStatus.message}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium text-[#334155] cursor-pointer"
+              title={`Protected Host/LAN Controls · ${desktopStatus.message}`}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium text-[#334155] whitespace-nowrap cursor-pointer"
             >
               <Server className="w-3 h-3 text-[#0F766E]" />
-              <span className="hidden lg:inline">
+              <span className="hidden lg:inline font-mono-num">
                 {desktopStatus.mode === 'STANDALONE'
                   ? `Host :${desktopStatus.backendPort ?? 18080}`
                   : 'LAN Client'}
               </span>
+              <Lock className="w-2.5 h-2.5 text-[#64748B]" />
             </button>
           )}
 
@@ -236,9 +236,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
 
-          {/* User Badge + Logout */}
+          {/* User Badge + My Profile Security + Logout */}
           <div className="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
-            <div className="hidden sm:flex flex-col items-end leading-none">
+            <button
+              type="button"
+              onClick={onOpenProfileSecurity}
+              title="My Profile &amp; Credential Security"
+              className="hidden sm:flex flex-col items-end leading-none px-1.5 py-0.5 rounded hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+            >
               <span className="text-xs font-medium text-[#0F172A] max-w-[110px] truncate">
                 {user.username}
               </span>
@@ -246,7 +251,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <ShieldCheck className="w-2.5 h-2.5" />
                 {user.role}
               </span>
-            </div>
+            </button>
             <button
               type="button"
               onClick={onLogout}

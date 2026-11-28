@@ -5,11 +5,15 @@ import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.tenant.config.PharmaMailProperties;
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import com.raysi.pharmaflow.tenant.model.EmailVerificationOtp;
+import com.raysi.pharmaflow.tenant.model.EmailVerificationOtp.OtpPurpose;
 import com.raysi.pharmaflow.tenant.repository.EmailVerificationOtpRepository;
 import com.raysi.pharmaflow.tenant.repository.TenantRepository;
 import com.raysi.pharmaflow.tenant.repository.UserAccountRepository;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.mail.MailException;
@@ -36,6 +40,7 @@ import java.util.UUID;
 @Service
 public class RegistrationOtpService {
 
+    private static final Logger log = LoggerFactory.getLogger(RegistrationOtpService.class);
     private static final int OTP_EXPIRY_MINUTES = 10;
     private static final int TOKEN_EXPIRY_MINUTES = 30;
     private static final int RESEND_COOLDOWN_SECONDS = 60;
@@ -76,7 +81,6 @@ public class RegistrationOtpService {
     @Transactional
     public TenantDtos.SendOtpResponse sendRegistrationOtp(String rawEmail) {
         String email = normalizeEmail(rawEmail);
-
         if (tenantRepository.existsByEmailIgnoreCase(email)
                 || userAccountRepository.existsByEmailIgnoreCase(email)) {
             throw new BusinessRuleException(
@@ -84,9 +88,40 @@ public class RegistrationOtpService {
                     "This email is already registered to an existing PharmaFlow pharmacy account."
             );
         }
+        return sendOtpForPurpose(
+                email,
+                OtpPurpose.REGISTRATION,
+                null,
+                "Workspace Email Verification",
+                "confirm and continue creating your pharmacy workspace"
+        );
+    }
 
+    @Transactional
+    public TenantDtos.SendOtpResponse sendSecurityOtp(
+            String rawEmail,
+            OtpPurpose purpose,
+            @Nullable Long targetUserId,
+            String subtitle,
+            String actionDescription
+    ) {
+        String email = normalizeEmail(rawEmail);
+        if (email.isBlank()) {
+            throw new BusinessRuleException("EMAIL_REQUIRED", "No verified pharmacy or admin email is configured for OTP verification.");
+        }
+        return sendOtpForPurpose(email, purpose, targetUserId, subtitle, actionDescription);
+    }
+
+    private TenantDtos.SendOtpResponse sendOtpForPurpose(
+            String email,
+            OtpPurpose purpose,
+            @Nullable Long targetUserId,
+            String subtitle,
+            String actionDescription
+    ) {
         Instant now = Instant.now();
-        Optional<EmailVerificationOtp> latestOpt = otpRepository.findTopByEmailIgnoreCaseOrderByCreatedAtDesc(email);
+        Optional<EmailVerificationOtp> latestOpt = otpRepository
+                .findTopByEmailIgnoreCaseAndPurposeOrderByCreatedAtDesc(email, purpose);
         if (latestOpt.isPresent()) {
             Instant nextAllowed = latestOpt.get().getCreatedAt().plusSeconds(RESEND_COOLDOWN_SECONDS);
             if (nextAllowed.isAfter(now)) {
@@ -99,8 +134,9 @@ public class RegistrationOtpService {
             }
         }
 
-        long hourlyCount = otpRepository.countByEmailIgnoreCaseAndCreatedAtAfter(
+        long hourlyCount = otpRepository.countByEmailIgnoreCaseAndPurposeAndCreatedAtAfter(
                 email,
+                purpose,
                 now.minus(1, ChronoUnit.HOURS)
         );
         if (hourlyCount >= MAX_SENDS_PER_HOUR) {
@@ -121,6 +157,8 @@ public class RegistrationOtpService {
         String otpCode = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
         EmailVerificationOtp entity = new EmailVerificationOtp();
         entity.setId(UUID.randomUUID());
+        entity.setPurpose(purpose);
+        entity.setTargetUserId(targetUserId);
         entity.setEmail(email);
         entity.setOtpHash(passwordEncoder.encode(otpCode));
         entity.setExpiresAt(now.plus(OTP_EXPIRY_MINUTES, ChronoUnit.MINUTES));
@@ -130,25 +168,29 @@ public class RegistrationOtpService {
         entity.setCreatedAt(now);
         otpRepository.saveAndFlush(entity);
 
-        dispatchOtpEmail(email, otpCode);
+        dispatchOtpEmail(email, otpCode, subtitle, actionDescription);
 
         return new TenantDtos.SendOtpResponse(
                 email,
                 RESEND_COOLDOWN_SECONDS,
                 OTP_EXPIRY_MINUTES * 60,
-                "6-digit verification code sent to " + email
+                "6-digit verification code sent to " + maskEmail(email)
         );
     }
 
     public TenantDtos.VerifyOtpResponse verifyRegistrationOtp(String rawEmail, String rawOtp) {
+        return verifyOtpForPurpose(rawEmail, rawOtp, OtpPurpose.REGISTRATION);
+    }
+
+    public TenantDtos.VerifyOtpResponse verifyOtpForPurpose(String rawEmail, String rawOtp, OtpPurpose purpose) {
         String email = normalizeEmail(rawEmail);
         String otp = rawOtp == null ? "" : rawOtp.trim();
         Instant now = Instant.now();
 
-        EmailVerificationOtp row = otpRepository.findTopByEmailIgnoreCaseOrderByCreatedAtDesc(email)
+        EmailVerificationOtp row = otpRepository.findTopByEmailIgnoreCaseAndPurposeOrderByCreatedAtDesc(email, purpose)
                 .orElseThrow(() -> new BusinessRuleException(
                         "OTP_NOT_FOUND",
-                        "No verification code requested for " + email + ". Click Send 6-Digit Code first."
+                        "No verification code requested for " + maskEmail(email) + ". Request a 6-digit code first."
                 ));
 
         if (row.isVerified() && row.getVerificationToken() != null && row.getExpiresAt().isAfter(now)) {
@@ -199,13 +241,23 @@ public class RegistrationOtpService {
         return new TenantDtos.VerifyOtpResponse(true, email, token, tokenExpiry);
     }
 
+    public void verifyAndConsumeDirectOtp(String rawEmail, String rawOtp, OtpPurpose purpose) {
+        TenantDtos.VerifyOtpResponse verified = verifyOtpForPurpose(rawEmail, rawOtp, purpose);
+        consumeTokenForPurpose(verified.email(), verified.emailVerificationToken(), purpose);
+    }
+
     @Transactional
     public void consumeVerifiedEmailToken(String rawEmail, String token) {
+        consumeTokenForPurpose(rawEmail, token, OtpPurpose.REGISTRATION);
+    }
+
+    @Transactional
+    public void consumeTokenForPurpose(String rawEmail, String token, OtpPurpose purpose) {
         String email = normalizeEmail(rawEmail);
         if (token == null || token.isBlank()) {
             throw new BusinessRuleException(
                     "EMAIL_VERIFICATION_REQUIRED",
-                    "Verified email token is required before creating a pharmacy workspace."
+                    "Verified email token is required to complete this action."
             );
         }
         String trimmed = token.trim();
@@ -229,7 +281,7 @@ public class RegistrationOtpService {
             throw new BusinessRuleException("EMAIL_TOKEN_EXPIRED", "Email verification expired. Verify your email again.");
         }
 
-        EmailVerificationOtp otpRow = otpRepository.findByVerificationToken(trimmed)
+        EmailVerificationOtp otpRow = otpRepository.findByVerificationTokenAndPurpose(trimmed, purpose)
                 .orElseThrow(() -> new BusinessRuleException(
                         "INVALID_EMAIL_TOKEN",
                         "Email verification token was not found or has already been used."
@@ -240,16 +292,75 @@ public class RegistrationOtpService {
                 || otpRow.getExpiresAt().isBefore(now)) {
             throw new BusinessRuleException(
                     "EMAIL_TOKEN_EXPIRED",
-                    "Email verification is expired or does not match " + email + "."
+                    "Email verification is expired or does not match " + maskEmail(email) + "."
             );
         }
 
-        // Single-use token: consume cleanly inside registration transaction
         otpRow.setVerificationToken(null);
         otpRepository.saveAndFlush(otpRow);
     }
 
-    private void dispatchOtpEmail(String recipientEmail, String otpCode) {
+    public void sendSecurityAlertEmail(
+            @Nullable String recipientEmail,
+            String targetUsername,
+            String pharmacyName,
+            String changeSummary
+    ) {
+        if (!mailProperties.isEnabled() || recipientEmail == null || recipientEmail.isBlank()) {
+            return;
+        }
+        String cleanEmail = normalizeEmail(recipientEmail);
+        try {
+            MimeMessage mime = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(mime, true, StandardCharsets.UTF_8.name());
+            helper.setFrom(mailProperties.getFrom());
+            helper.setTo(cleanEmail);
+            helper.setSubject("PharmaFlow Security Alert: Credentials Changed (" + targetUsername + ")");
+
+            String plainText = """
+                    PharmaFlow Security Notification
+
+                    Pharmacy: %s
+                    Account: %s
+                    Event: %s
+                    Timestamp (UTC): %s
+
+                    Previous active sessions were invalidated. If you did not authorize this change, contact your PharmaFlow administrator immediately.
+                    """.formatted(pharmacyName, targetUsername, changeSummary, Instant.now());
+
+            String htmlBody = """
+                    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background:#F8FAFC; padding:32px 16px; color:#0F172A;">
+                      <div style="max-width:480px; margin:0 auto; background:#FFFFFF; border:1px solid #FECACA; border-radius:8px; overflow:hidden;">
+                        <div style="background:#991B1B; padding:16px 24px; color:#FFFFFF;">
+                          <div style="font-size:16px; font-weight:700;">PharmaFlow Security Alert</div>
+                          <div style="font-size:12px; opacity:0.9; margin-top:2px;">Credential &amp; Session Activity Notice</div>
+                        </div>
+                        <div style="padding:24px; font-size:13px; color:#334155; line-height:1.5;">
+                          <p style="margin:0 0 12px;">A security-sensitive credential change occurred for <strong>%s</strong> (%s):</p>
+                          <div style="padding:12px; background:#FEF2F2; border:1px solid #FECACA; border-radius:6px; color:#991B1B; font-weight:600; margin-bottom:14px;">%s</div>
+                          <p style="margin:0; font-size:12px; color:#64748B;">Prior sessions have been revoked. If this was not you, contact your system administrator immediately.</p>
+                        </div>
+                      </div>
+                    </div>
+                    """.formatted(targetUsername, pharmacyName, changeSummary);
+
+            helper.setText(plainText, htmlBody);
+            mailSender.send(mime);
+        } catch (Exception ex) {
+            log.warn("Failed to dispatch security alert email to {}: {}", cleanEmail, ex.getMessage());
+        }
+    }
+
+    public static String maskEmail(String email) {
+        String norm = normalizeEmail(email);
+        int at = norm.indexOf('@');
+        if (at <= 1) return norm;
+        String local = norm.substring(0, at);
+        String domain = norm.substring(at);
+        return local.substring(0, Math.min(2, local.length())) + "***" + domain;
+    }
+
+    private void dispatchOtpEmail(String recipientEmail, String otpCode, String subtitle, String actionDescription) {
         try {
             MimeMessage mime = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(mime, true, StandardCharsets.UTF_8.name());
@@ -258,24 +369,24 @@ public class RegistrationOtpService {
             helper.setSubject("PharmaFlow Verification Code: " + otpCode);
 
             String plainText = """
-                    PharmaFlow Pharmacy Onboarding Verification
+                    PharmaFlow %s
 
                     Your 6-digit verification code is: %s
 
-                    This code expires in 10 minutes. Enter it in the PharmaFlow onboarding wizard to verify your work email.
+                    This code expires in 10 minutes. Enter it to %s.
                     If you did not request this verification, you can safely ignore this message.
-                    """.formatted(otpCode);
+                    """.formatted(subtitle, otpCode, actionDescription);
 
             String htmlBody = """
                     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background:#F8FAFC; padding:32px 16px; color:#0F172A;">
                       <div style="max-width:480px; margin:0 auto; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; overflow:hidden;">
                         <div style="background:#0F766E; padding:18px 24px; color:#FFFFFF;">
                           <div style="font-size:16px; font-weight:700; letter-spacing:-0.01em;">PharmaFlow Clinical SaaS</div>
-                          <div style="font-size:12px; opacity:0.9; margin-top:2px;">Workspace Email Verification</div>
+                          <div style="font-size:12px; opacity:0.9; margin-top:2px;">%s</div>
                         </div>
                         <div style="padding:24px;">
                           <p style="margin:0 0 14px; font-size:14px; line-height:1.5; color:#334155;">
-                            Use the verification code below to confirm <strong>%s</strong> and continue creating your pharmacy workspace:
+                            Use the verification code below for <strong>%s</strong> to %s:
                           </p>
                           <div style="margin:18px 0; padding:16px; background:#F0FDFA; border:1px solid #99F6E4; border-radius:6px; text-align:center;">
                             <span style="font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace; font-size:28px; font-weight:700; letter-spacing:8px; color:#0F766E;">%s</span>
@@ -284,12 +395,12 @@ public class RegistrationOtpService {
                             Valid for <strong>10 minutes</strong>. Do not share this code with anyone outside your pharmacy team.
                           </p>
                           <p style="margin:0; font-size:11px; color:#94A3B8;">
-                            If you did not start a PharmaFlow onboarding request, please disregard this message.
+                            If you did not initiate this request, please disregard this message.
                           </p>
                         </div>
                       </div>
                     </div>
-                    """.formatted(recipientEmail, otpCode);
+                    """.formatted(subtitle, recipientEmail, actionDescription, otpCode);
 
             helper.setText(plainText, htmlBody);
             mailSender.send(mime);

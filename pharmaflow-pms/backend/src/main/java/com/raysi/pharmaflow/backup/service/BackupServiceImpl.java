@@ -10,6 +10,8 @@ import com.raysi.pharmaflow.common.event.AuditLogEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
+import com.raysi.pharmaflow.tenant.model.Tenant;
+import com.raysi.pharmaflow.tenant.repository.TenantRepository;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,6 +68,7 @@ public class BackupServiceImpl implements BackupService {
             "suppliers",
             "stock_batches",
             "purchase_invoices",
+            "invoice_scan_logs",
             "purchase_items",
             "stock_adjustments",
             "sales_bills",
@@ -93,6 +96,7 @@ public class BackupServiceImpl implements BackupService {
     );
 
     private final BackupHistoryRepository backupHistoryRepository;
+    private final TenantRepository tenantRepository;
     private final LocalSnapshotBackupAdapter localAdapter;
     private final CloudBackupPort cloudBackupPort;
     private final SnapshotCryptoService cryptoService;
@@ -104,6 +108,7 @@ public class BackupServiceImpl implements BackupService {
 
     public BackupServiceImpl(
             BackupHistoryRepository backupHistoryRepository,
+            TenantRepository tenantRepository,
             LocalSnapshotBackupAdapter localAdapter,
             CloudBackupPort cloudBackupPort,
             SnapshotCryptoService cryptoService,
@@ -113,6 +118,7 @@ public class BackupServiceImpl implements BackupService {
             ApplicationEventPublisher eventPublisher
     ) {
         this.backupHistoryRepository = backupHistoryRepository;
+        this.tenantRepository = tenantRepository;
         this.localAdapter = localAdapter;
         this.cloudBackupPort = cloudBackupPort;
         this.cryptoService = cryptoService;
@@ -157,15 +163,33 @@ public class BackupServiceImpl implements BackupService {
 
     @Override
     public BackupDtos.BackupHistoryDto triggerBackup(@Nullable String notes) {
-        UUID tenantId = SecurityUtils.currentTenantId();
-        String tenantSlug = SecurityUtils.currentTenantSlug();
-        String actor = SecurityUtils.currentUsername();
-        String terminalCode = SecurityUtils.currentTerminalCode();
+        return triggerBackupForTenant(
+                SecurityUtils.currentTenantId(),
+                SecurityUtils.currentTenantSlug(),
+                SecurityUtils.currentUsername(),
+                notes,
+                null,
+                true
+        );
+    }
+
+    @Override
+    public BackupDtos.BackupHistoryDto triggerBackupForTenant(
+            UUID tenantId,
+            String tenantSlug,
+            String triggeredBy,
+            @Nullable String notes,
+            @Nullable String customFilename,
+            boolean publishAuditEvent
+    ) {
         String noteText = notes != null && !notes.isBlank() ? notes.trim() : "Encrypted tenant snapshot";
+        String actor = triggeredBy != null && !triggeredBy.isBlank() ? triggeredBy.trim() : "SYSTEM";
 
         Instant now = Instant.now();
         String timestamp = FILE_TS.format(now);
-        String filename = tenantSlug + "_" + timestamp + ".pfbackup.enc";
+        String filename = customFilename != null && !customFilename.isBlank()
+                ? customFilename.trim()
+                : tenantSlug + "_" + timestamp + ".pfbackup.enc";
         String objectKey = "tenants/" + tenantSlug + "/" + PATH_DATE.format(now) + "/" + filename;
 
         byte[] plainSnapshotJson = exportTenantSnapshotJson(tenantId, tenantSlug, now);
@@ -173,9 +197,11 @@ public class BackupServiceImpl implements BackupService {
         String sha256 = cryptoService.sha256Hex(encryptedBytes);
         Path savedPath = localAdapter.writeTenantSnapshot(tenantSlug, filename, encryptedBytes);
 
-        boolean r2Ready = cloudBackupPort.isProviderConfigured(CloudProvider.CLOUDFLARE_R2);
-        boolean b2Ready = cloudBackupPort.isProviderConfigured(CloudProvider.BACKBLAZE_B2);
-        boolean s3Ready = cloudBackupPort.isProviderConfigured(CloudProvider.AWS_S3);
+        Tenant tenant = tenantRepository.findById(tenantId).orElse(null);
+        boolean cloudAllowed = tenant == null || tenant.isMultiCloudBackupEnabled();
+        boolean r2Ready = cloudAllowed && cloudBackupPort.isProviderConfigured(CloudProvider.CLOUDFLARE_R2);
+        boolean b2Ready = cloudAllowed && cloudBackupPort.isProviderConfigured(CloudProvider.BACKBLAZE_B2);
+        boolean s3Ready = cloudAllowed && cloudBackupPort.isProviderConfigured(CloudProvider.AWS_S3);
 
         BackupHistory saved = Objects.requireNonNull(transactionTemplate.execute(status -> {
             BackupHistory entity = new BackupHistory();
@@ -191,26 +217,28 @@ public class BackupServiceImpl implements BackupService {
             entity.setEncryptionAlgorithm("AES-256-GCM");
             entity.setSnapshotFormat("PFBACKUP_AES256");
             entity.setLocalStatus("LOCAL_SAVED");
-            entity.setR2Status(r2Ready ? "SYNCING" : "SKIPPED_NOT_CONFIGURED");
+            entity.setR2Status(r2Ready ? "SYNCING" : (cloudAllowed ? "SKIPPED_NOT_CONFIGURED" : "DISABLED_BY_PLAN"));
             entity.setR2ObjectKey(r2Ready ? objectKey : null);
-            entity.setB2Status(b2Ready ? "SYNCING" : "SKIPPED_NOT_CONFIGURED");
+            entity.setB2Status(b2Ready ? "SYNCING" : (cloudAllowed ? "SKIPPED_NOT_CONFIGURED" : "DISABLED_BY_PLAN"));
             entity.setB2ObjectKey(b2Ready ? objectKey : null);
-            entity.setS3Status(s3Ready ? "SYNCING" : "SKIPPED_NOT_CONFIGURED");
+            entity.setS3Status(s3Ready ? "SYNCING" : (cloudAllowed ? "SKIPPED_NOT_CONFIGURED" : "DISABLED_BY_PLAN"));
             entity.setS3ObjectKey(s3Ready ? objectKey : null);
             entity.setCreatedAt(now);
             BackupHistory persisted = backupHistoryRepository.saveAndFlush(entity);
 
-            eventPublisher.publishEvent(new AuditLogEvent(
-                    tenantId,
-                    AuditLogEvent.AuditActionType.BACKUP_CREATED,
-                    "BackupHistory",
-                    String.valueOf(persisted.getId()),
-                    actor,
-                    terminalCode,
-                    "Created AES-256-GCM snapshot " + filename + " (" + encryptedBytes.length + " bytes)",
-                    null,
-                    Map.of("filename", filename, "sha256", sha256)
-            ));
+            if (publishAuditEvent) {
+                eventPublisher.publishEvent(new AuditLogEvent(
+                        tenantId,
+                        AuditLogEvent.AuditActionType.BACKUP_CREATED,
+                        "BackupHistory",
+                        String.valueOf(persisted.getId()),
+                        actor,
+                        "Backup-Engine",
+                        "Created AES-256-GCM snapshot " + filename + " (" + encryptedBytes.length + " bytes)",
+                        null,
+                        Map.of("filename", filename, "sha256", sha256)
+                ));
+            }
             return persisted;
         }));
 
@@ -220,6 +248,41 @@ public class BackupServiceImpl implements BackupService {
         }
 
         return toDto(saved);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<BackupDtos.BackupHistoryDto> listTenantBackupHistory(UUID tenantId, int limit) {
+        return backupHistoryRepository.findTop30ByTenantIdOrderByCreatedAtDesc(tenantId).stream()
+                .limit(Math.max(1, limit))
+                .map(this::toDto)
+                .toList();
+    }
+
+    @Override
+    public int pruneAutoSnapshots(UUID tenantId, int keepLatest) {
+        if (keepLatest < 1) return 0;
+        Integer deleted = transactionTemplate.execute(status -> {
+            List<BackupHistory> autoList = backupHistoryRepository
+                    .findByTenantIdAndTriggeredByOrderByCreatedAtDesc(tenantId, "AUTO_SYNC");
+            if (autoList.size() <= keepLatest) {
+                return 0;
+            }
+            int removed = 0;
+            for (int i = keepLatest; i < autoList.size(); i++) {
+                BackupHistory old = autoList.get(i);
+                try {
+                    if (!old.getStoragePath().isBlank()) {
+                        Files.deleteIfExists(Path.of(old.getStoragePath()));
+                    }
+                } catch (Exception ignored) {
+                }
+                backupHistoryRepository.delete(old);
+                removed++;
+            }
+            return removed;
+        });
+        return deleted != null ? deleted : 0;
     }
 
     @Override

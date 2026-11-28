@@ -27,7 +27,18 @@ export type AuditActionType =
   | 'SUPPLIER_RETURN'
   | 'CUSTOMER_CREDIT_REPAYMENT'
   | 'SHIFT_OPENED'
-  | 'SHIFT_CLOSED';
+  | 'SHIFT_CLOSED'
+  | 'AI_INVOICE_COMMITTED'
+  | 'STAFF_CREATED'
+  | 'STAFF_UPDATED'
+  | 'STAFF_PASSWORD_RESET_BY_ADMIN'
+  | 'PASSWORD_CHANGED'
+  | 'ADMIN_CREDENTIAL_RECOVERY'
+  | 'TENANT_SUSPENDED'
+  | 'TENANT_ACTIVATED'
+  | 'TIER_CHANGED'
+  | 'QUOTA_UPDATED'
+  | 'PLATFORM_OTP_DISPATCHED';
 
 export type ReturnReason =
   | 'WRONG_MEDICINE'
@@ -162,6 +173,40 @@ export interface PlatformTenantSummaryDto {
   lastBackupAt: string | null;
   lastBackupStatus: string | null;
   createdAt: string;
+  maxTerminals: number;
+  maxStaffSeats: number;
+  trialEndsAt: string | null;
+  aiScannerEnabled: boolean;
+  multiCloudBackupEnabled: boolean;
+  suspensionReason: string | null;
+  catalogCount: number;
+  salesReturnCount: number;
+  lastActiveAt: string | null;
+}
+
+export interface PlatformControlOverviewDto {
+  totalPharmacies: number;
+  activePharmacies: number;
+  suspendedPharmacies: number;
+  trialPharmacies: number;
+  paidPharmacies: number;
+  totalActiveTerminals: number;
+  invoicesLast24h: number;
+  backupCompliancePercent: number;
+  tenants: PlatformTenantSummaryDto[];
+}
+
+export interface PlatformTenantDetailDto {
+  summary: PlatformTenantSummaryDto;
+  terminals: TerminalDto[];
+  activeStaffCount: number;
+  totalStaffCount: number;
+  catalogCount: number;
+  totalInvoices: number;
+  totalSalesReturns: number;
+  lastActiveAt: string | null;
+  backups: BackupHistoryDto[];
+  platformAuditEvents: AuditLogDto[];
 }
 
 export interface LoginResponse {
@@ -497,6 +542,7 @@ export interface CustomerDto {
   active: boolean;
   createdAt: string;
   updatedAt: string;
+  lastTransactionAt?: string | null;
 }
 
 export interface CustomerCreditPaymentDto {
@@ -673,4 +719,117 @@ export interface ActiveShiftStatusDto {
   activeShift: CounterShiftDto | null;
   currentTerminal: TerminalDto;
   storeSettings: StoreSettingsDto;
+}
+
+export interface AiScannerSettingsDto {
+  aiScannerEnabled: boolean;
+  hasCustomKey: boolean;
+  maskedKeyHint: string | null;
+  usingEnvFallback: boolean;
+  preferredVisionModel: string;
+  monthlyScanCount: number;
+  platformEnabled: boolean;
+  updatedAt: string;
+}
+
+export interface AiScannerTestResponse {
+  ok: boolean;
+  source: string;
+  model: string;
+  message: string;
+}
+
+export interface ScannerStatusDto {
+  available: boolean;
+  aiScannerEnabled: boolean;
+  platformEnabled: boolean;
+  hasGeminiKey: boolean;
+  preferredVisionModel: string;
+  monthlyScanCount: number;
+}
+
+export type RowConfidenceStatus = 'READY_GREEN' | 'NEEDS_REVIEW_AMBER' | 'BLOCKED_RED';
+
+export interface CatalogMatchSuggestion {
+  id: number;
+  sku: string;
+  brandName: string;
+  genericSalt: string;
+  dosageForm: DosageForm;
+  unitType: UnitType;
+  unitsPerPack: number;
+  taxRatePercent: number;
+  score: number;
+}
+
+export interface ScannedInvoiceLineDto {
+  rowKey: string;
+  rawMedicineName: string;
+  genericSaltGuess: string;
+  dosageFormGuess: DosageForm;
+  unitTypeGuess: UnitType;
+  batchNumber: string;
+  expiryDate: string | null;
+  packQuantity: number;
+  freePackQuantity: number;
+  unitsPerPack: number;
+  mrpPerPack: number;
+  purchaseRatePerPack: number;
+  discountPercent: number;
+  taxRatePercent: number;
+  printedLineTotal: number | null;
+  expectedLineTotal: number;
+  confidenceStatus: RowConfidenceStatus;
+  matchReason: string;
+  matchedMedicineId: number | null;
+  matchConfidence: number;
+  createNewCatalogItem: boolean;
+  suggestedMedicines: CatalogMatchSuggestion[];
+}
+
+export interface InvoiceScanResponse {
+  scanId: string;
+  fileName: string;
+  extractionEngine: 'PDFBOX_DIGITAL' | 'GEMINI_2_5_FLASH';
+  matchedSupplierId: number | null;
+  supplierName: string | null;
+  supplierInvoiceNumber: string | null;
+  invoiceDate: string | null;
+  printedGrandTotal: number | null;
+  computedGrandTotal: number;
+  discrepancy: number;
+  itemsDetected: number;
+  lineItems: ScannedInvoiceLineDto[];
+}
+
+export interface InvoiceScanLogDto {
+  id: string;
+  fileName: string;
+  extractionEngine: 'PDFBOX_DIGITAL' | 'GEMINI_2_5_FLASH';
+  itemsDetected: number;
+  status: 'PARSED_PENDING_REVIEW' | 'COMMITTED_TO_PURCHASE' | 'FAILED';
+  committedPurchaseId: number | null;
+  uploadedByUsername: string;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface VerifyCredentialsResponse {
+  verified: boolean;
+  username: string;
+  role: UserRole;
+}
+
+export interface SendSecurityOtpResponse {
+  maskedEmail: string;
+  cooldownSeconds: number;
+  expiresInSeconds: number;
+  message: string;
+}
+
+export interface ForgotPasswordVerifyOtpResponse {
+  verified: boolean;
+  maskedEmail: string;
+  recoveryToken: string;
+  expiresAt: string;
 }

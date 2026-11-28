@@ -1,6 +1,7 @@
 package com.raysi.pharmaflow.customer.service;
 
 import com.raysi.pharmaflow.common.event.AuditLogEvent;
+import com.raysi.pharmaflow.common.event.TenantDataChangedEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
@@ -13,14 +14,19 @@ import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import com.raysi.pharmaflow.tenant.service.TenantService;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -29,32 +35,71 @@ import java.util.UUID;
 public class CustomerServiceImpl implements CustomerService {
 
     private static final BigDecimal DEFAULT_LIMIT = new BigDecimal("5000.00");
+    private static final BigDecimal NEAR_LIMIT_THRESHOLD = new BigDecimal("0.80");
     private static final Set<String> REPAYMENT_MODES = Set.of("CASH", "QR_DIGITAL", "CARD");
 
     private final CustomerRepository customerRepository;
     private final CustomerCreditPaymentRepository paymentRepository;
     private final TenantService tenantService;
     private final ApplicationEventPublisher eventPublisher;
+    private final JdbcTemplate jdbcTemplate;
 
     public CustomerServiceImpl(
             CustomerRepository customerRepository,
             CustomerCreditPaymentRepository paymentRepository,
             TenantService tenantService,
-            ApplicationEventPublisher eventPublisher
+            ApplicationEventPublisher eventPublisher,
+            JdbcTemplate jdbcTemplate
     ) {
         this.customerRepository = customerRepository;
         this.paymentRepository = paymentRepository;
         this.tenantService = tenantService;
         this.eventPublisher = eventPublisher;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<CustomerDtos.CustomerDto> listCustomers(@Nullable String q) {
+        return listCustomers(q, "balance", "DESC", "ALL");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CustomerDtos.CustomerDto> listCustomers(
+            @Nullable String q,
+            @Nullable String sortBy,
+            @Nullable String sortDir,
+            @Nullable String filter
+    ) {
         UUID tenantId = SecurityUtils.currentTenantId();
         String query = q != null ? q.trim() : "";
+        Map<Long, Instant> activityMap = loadLastActivityByCustomer(tenantId);
+
+        String normalizedFilter = filter != null ? filter.trim().toUpperCase(Locale.ROOT) : "ALL";
+        String normalizedSort = sortBy != null ? sortBy.trim().toLowerCase(Locale.ROOT) : "balance";
+        boolean ascending = "ASC".equalsIgnoreCase(sortDir != null ? sortDir.trim() : ("name".equals(normalizedSort) ? "ASC" : "DESC"));
+
+        Comparator<CustomerDtos.CustomerDto> comparator = switch (normalizedSort) {
+            case "name" -> Comparator.comparing(c -> c.name().toLowerCase(Locale.ROOT));
+            case "creditlimit", "credit_limit" -> Comparator.comparing(CustomerDtos.CustomerDto::creditLimit);
+            case "availablecredit", "available_credit" -> Comparator.comparing(c -> c.creditLimit().subtract(c.creditBalance()));
+            case "createdat", "created_at" -> Comparator.comparing(CustomerDtos.CustomerDto::createdAt);
+            case "lastactivity", "last_activity" -> Comparator.comparing(
+                    c -> c.lastTransactionAt() != null ? c.lastTransactionAt() : c.updatedAt()
+            );
+            case "balance" -> Comparator.comparing(CustomerDtos.CustomerDto::creditBalance);
+            default -> Comparator.comparing(CustomerDtos.CustomerDto::creditBalance);
+        };
+        if (!ascending) {
+            comparator = comparator.reversed();
+        }
+        comparator = comparator.thenComparing(c -> c.name().toLowerCase(Locale.ROOT));
+
         return customerRepository.searchCustomers(tenantId, query).stream()
-                .map(this::toDto)
+                .map(c -> toDto(c, activityMap.get(c.getId())))
+                .filter(dto -> matchesFilter(dto, normalizedFilter))
+                .sorted(comparator)
                 .toList();
     }
 
@@ -62,7 +107,9 @@ public class CustomerServiceImpl implements CustomerService {
     @Transactional(readOnly = true)
     public CustomerDtos.CustomerDto getCustomer(Long id) {
         UUID tenantId = SecurityUtils.currentTenantId();
-        return toDto(loadCustomer(id, tenantId));
+        Customer customer = loadCustomer(id, tenantId);
+        Instant lastAt = loadLastActivityByCustomer(tenantId).get(id);
+        return toDto(customer, lastAt);
     }
 
     @Override
@@ -79,7 +126,9 @@ public class CustomerServiceImpl implements CustomerService {
         Instant now = Instant.now();
         customer.setCreatedAt(now);
         customer.setUpdatedAt(now);
-        return toDto(customerRepository.saveAndFlush(customer));
+        Customer saved = customerRepository.saveAndFlush(customer);
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "CUSTOMER_CREATED"));
+        return toDto(saved, null);
     }
 
     @Override
@@ -94,7 +143,10 @@ public class CustomerServiceImpl implements CustomerService {
         }
         applyFields(customer, request, phone);
         customer.setUpdatedAt(Instant.now());
-        return toDto(customerRepository.saveAndFlush(customer));
+        Customer saved = customerRepository.saveAndFlush(customer);
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "CUSTOMER_UPDATED"));
+        Instant lastAt = loadLastActivityByCustomer(tenantId).get(id);
+        return toDto(saved, lastAt);
     }
 
     @Override
@@ -211,9 +263,10 @@ public class CustomerServiceImpl implements CustomerService {
                 SecurityUtils.currentUsername(),
                 terminal.code(),
                 "Recorded Khata repayment of " + amt + " (" + mode + ") from " + customer.getName(),
-                java.util.Map.of("creditBalance", previousBalance),
-                java.util.Map.of("creditBalance", updatedBalance, "paymentId", Objects.requireNonNull(saved.getId()))
+                Map.of("creditBalance", previousBalance),
+                Map.of("creditBalance", updatedBalance, "paymentId", Objects.requireNonNull(saved.getId()))
         ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "KHATA_PAYMENT_SETTLED"));
 
         return dto;
     }
@@ -241,6 +294,39 @@ public class CustomerServiceImpl implements CustomerService {
         return paymentRepository.sumCashRepaymentsForTerminalBetween(tenantId, terminalId, terminalCode, start, end);
     }
 
+    private Map<Long, Instant> loadLastActivityByCustomer(UUID tenantId) {
+        Map<Long, Instant> map = new HashMap<>();
+        jdbcTemplate.query(
+                """
+                SELECT customer_id, MAX(ts) AS last_ts FROM (
+                    SELECT customer_id, created_at AS ts FROM sales_bills WHERE tenant_id = ? AND customer_id IS NOT NULL
+                    UNION ALL
+                    SELECT customer_id, created_at AS ts FROM customer_credit_payments WHERE tenant_id = ?
+                ) activity GROUP BY customer_id
+                """,
+                rs -> {
+                    Timestamp ts = rs.getTimestamp("last_ts");
+                    if (ts != null) {
+                        map.put(rs.getLong("customer_id"), ts.toInstant());
+                    }
+                },
+                tenantId,
+                tenantId
+        );
+        return map;
+    }
+
+    private static boolean matchesFilter(CustomerDtos.CustomerDto c, String filter) {
+        return switch (filter) {
+            case "DUE", "HAS_DUE" -> c.creditBalance().compareTo(BigDecimal.ZERO) > 0;
+            case "NEAR_LIMIT", "OVER_LIMIT" -> c.creditLimit().compareTo(BigDecimal.ZERO) > 0
+                    && c.creditBalance().divide(c.creditLimit(), 4, RoundingMode.HALF_UP)
+                            .compareTo(NEAR_LIMIT_THRESHOLD) >= 0;
+            case "CHRONIC" -> !c.chronicNotes().isBlank();
+            default -> true;
+        };
+    }
+
     private Customer loadCustomer(Long id, UUID tenantId) {
         return customerRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> new NotFoundException("Customer not found: " + id));
@@ -256,7 +342,7 @@ public class CustomerServiceImpl implements CustomerService {
         customer.setChronicNotes(request.chronicNotes() != null ? request.chronicNotes().trim() : "");
     }
 
-    private CustomerDtos.CustomerDto toDto(Customer c) {
+    private CustomerDtos.CustomerDto toDto(Customer c, @Nullable Instant lastTransactionAt) {
         return new CustomerDtos.CustomerDto(
                 Objects.requireNonNull(c.getId()),
                 c.getName(),
@@ -267,7 +353,8 @@ public class CustomerServiceImpl implements CustomerService {
                 c.getChronicNotes(),
                 c.isActive(),
                 c.getCreatedAt(),
-                c.getUpdatedAt()
+                c.getUpdatedAt(),
+                lastTransactionAt
         );
     }
 
