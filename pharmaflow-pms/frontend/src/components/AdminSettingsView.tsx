@@ -810,7 +810,9 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                     >
                       <div className="min-w-0">
                         <div className="font-semibold text-[#0F172A] truncate">
-                          {target.displayName}
+                          {isActive && target.displayName.includes('Tigris')
+                            ? `${target.displayName} (Active)`
+                            : target.displayName}
                         </div>
                         <div className="font-mono-num text-[10px] text-[#64748B] truncate">
                           {target.bucket}
@@ -843,17 +845,28 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 const confirming = confirmRestoreId === bk.id;
                 const restoring = restoringId === bk.id;
                 const syncBadgeStyle = (st: string) => {
-                  if (st === 'UPLOADED' || st === 'COMPLETED') {
+                  if (
+                    st === 'UPLOADED' ||
+                    st === 'COMPLETED' ||
+                    st === 'LOCAL_SAVED' ||
+                    st === 'LOCAL_WRITTEN' ||
+                    st.endsWith('_SYNCED')
+                  ) {
                     return 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]';
                   }
                   if (st === 'FAILED') {
                     return 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]';
                   }
-                  if (st === 'PENDING' || st === 'UPLOADING') {
+                  if (st === 'PENDING' || st === 'UPLOADING' || st === 'SYNCING') {
                     return 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]';
                   }
                   return 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]';
                 };
+                const s3TargetLabel = backups.targets
+                  .find((t) => t.providerCode === 'AWS_S3')
+                  ?.displayName.includes('Tigris')
+                  ? 'Tigris S3'
+                  : 'S3';
                 return (
                   <div key={bk.id} className="p-3 text-xs space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -894,7 +907,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                         B2: {bk.b2Status}
                       </span>
                       <span className={`px-1.5 py-0.5 rounded border ${syncBadgeStyle(bk.s3Status)}`}>
-                        S3: {bk.s3Status}
+                        {s3TargetLabel}: {bk.s3Status}
                       </span>
                     </div>
 

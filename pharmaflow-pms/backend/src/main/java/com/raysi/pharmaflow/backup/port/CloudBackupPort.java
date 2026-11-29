@@ -12,6 +12,8 @@ public interface CloudBackupPort {
 
     String getConfiguredBucket(CloudProvider provider);
 
+    String getConfiguredEndpoint(CloudProvider provider);
+
     String uploadEncryptedSnapshot(CloudProvider provider, String objectKey, byte[] encryptedBytes);
 
     byte[] downloadEncryptedSnapshot(CloudProvider provider, String objectKey);

@@ -140,6 +140,9 @@ public class BackupServiceImpl implements BackupService {
                 .toList();
         BackupDtos.BackupHistoryDto latest = history.isEmpty() ? null : history.getFirst();
 
+        String s3DisplayName = isTigrisEndpoint(cloudBackupPort.getConfiguredEndpoint(CloudProvider.AWS_S3))
+                ? "Tigris S3"
+                : "AWS S3";
         List<BackupDtos.CloudTargetStatusDto> targets = List.of(
                 new BackupDtos.CloudTargetStatusDto(
                         "LOCAL_VAULT",
@@ -150,7 +153,7 @@ public class BackupServiceImpl implements BackupService {
                 ),
                 cloudTargetStatus(CloudProvider.CLOUDFLARE_R2, "Cloudflare R2"),
                 cloudTargetStatus(CloudProvider.BACKBLAZE_B2, "Backblaze B2"),
-                cloudTargetStatus(CloudProvider.AWS_S3, "AWS S3")
+                cloudTargetStatus(CloudProvider.AWS_S3, s3DisplayName)
         );
 
         return new BackupDtos.BackupOverviewDto(
@@ -574,6 +577,7 @@ public class BackupServiceImpl implements BackupService {
                         entity.setB2Status(b2Result);
                         entity.setS3Status(s3Result);
                         backupHistoryRepository.save(entity);
+                        eventPublisher.publishEvent(new BackupCompletedEvent(tenantId, entity.getFilename(), s3Result));
                     })
             );
         }, virtualExecutor);
@@ -598,6 +602,14 @@ public class BackupServiceImpl implements BackupService {
                 cloudBackupPort.getConfiguredBucket(provider),
                 configured
         );
+    }
+
+    private static boolean isTigrisEndpoint(@Nullable String endpoint) {
+        if (endpoint == null || endpoint.isBlank()) {
+            return false;
+        }
+        String normalized = endpoint.toLowerCase(java.util.Locale.ROOT);
+        return normalized.contains("storage.dev") || normalized.contains("tigris");
     }
 
     private BackupDtos.BackupHistoryDto toDto(BackupHistory h) {

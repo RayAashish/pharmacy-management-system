@@ -37,10 +37,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             FilterChain filterChain
     ) throws ServletException, IOException {
         try {
-            String header = request.getHeader(HttpHeaders.AUTHORIZATION);
-            if (header != null && header.startsWith("Bearer ")) {
-                String token = header.substring(7).trim();
+            String token = resolveJwtToken(request);
+            if (token != null) {
                 String terminalHeader = request.getHeader("X-Terminal-Code");
+                if (terminalHeader == null || terminalHeader.isBlank()) {
+                    terminalHeader = request.getParameter("terminalCode");
+                }
                 String terminalIdHeader = request.getHeader("X-Terminal-Id");
                 AuthenticatedUser principal = jwtService.parseAndValidate(token, terminalHeader);
                 if (principal != null && SecurityContextHolder.getContext().getAuthentication() == null) {
@@ -65,6 +67,26 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             TenantContext.clear();
             SecurityContextHolder.clearContext();
         }
+    }
+
+    private @Nullable String resolveJwtToken(HttpServletRequest request) {
+        String header = request.getHeader(HttpHeaders.AUTHORIZATION);
+        if (header != null && header.startsWith("Bearer ")) {
+            String bearer = header.substring(7).trim();
+            return bearer.isEmpty() ? null : bearer;
+        }
+        if (isRealtimeStreamEndpoint(request)) {
+            String queryToken = request.getParameter("token");
+            if (queryToken != null && !queryToken.isBlank()) {
+                return queryToken.trim();
+            }
+        }
+        return null;
+    }
+
+    private boolean isRealtimeStreamEndpoint(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        return "/api/v1/realtime/stream".equals(uri) || "/api/v1/events/stream".equals(uri);
     }
 
     private @Nullable Long parseOptionalLong(@Nullable String raw) {

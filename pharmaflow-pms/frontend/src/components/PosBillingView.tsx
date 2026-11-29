@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
   Clock,
@@ -117,6 +118,18 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
         pharmaApi.listCustomers().catch(() => []),
       ]);
       setCatalog(items);
+      setCart((prevCart) => {
+        if (prevCart.length === 0) return prevCart;
+        const byId = new Map(items.map((item) => [item.item.id, item]));
+        let changed = false;
+        const next = prevCart.map((line) => {
+          const fresh = byId.get(line.posItem.item.id);
+          if (!fresh) return line;
+          changed = true;
+          return { ...line, posItem: fresh };
+        });
+        return changed ? next : prevCart;
+      });
       setHeldBills(held);
       setCustomers(custs);
       setFeedback((prev) => (prev?.kind === 'error' && prev.text.includes('Failed to load POS') ? null : prev));
@@ -539,6 +552,9 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
       await loadPosData();
       onSaleCompleted?.();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        void loadPosData({ silent: true });
+      }
       setFeedback({
         kind: 'error',
         text: err instanceof ApiError ? err.message : 'Checkout failed',
@@ -910,12 +926,17 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                             <div className="font-mono-num text-[10px] text-[#475569] mt-0.5">
                               Rate: {formatMoney(effectiveRate, currency)} /{' '}
                               {formatUnitLabel(item.unitType, item.dosageForm, line.sellUnitMode, 1)}
-                              {overStock && (
-                                <span className="ml-2 text-[#B91C1C] font-semibold">
-                                  Exceeds stock ({maxAvailable} units)
-                                </span>
-                              )}
                             </div>
+                            {overStock && (
+                              <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FFFBEB] border border-[#FDE68A] text-[#B45309] text-[10px] font-semibold">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {maxAvailable === 0
+                                    ? 'Stock updated on another counter: Out of stock (0 left)'
+                                    : `Stock updated: only ${maxAvailable} ${maxAvailable === 1 ? 'unit' : 'units'} remaining`}
+                                </span>
+                              </div>
+                            )}
                           </td>
 
                           <td className="py-2.5 px-2 min-w-[185px]">

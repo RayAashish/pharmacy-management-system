@@ -4,7 +4,9 @@ import jakarta.validation.ConstraintViolationException;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -29,8 +31,32 @@ public class GlobalExceptionHandler {
             int status,
             String code,
             String message,
-            @Nullable Map<String, String> fieldErrors
-    ) {}
+            @Nullable Map<String, String> fieldErrors,
+            @Nullable Map<String, Object> details
+    ) {
+        public ErrorResponse(
+                Instant timestamp,
+                int status,
+                String code,
+                String message,
+                @Nullable Map<String, String> fieldErrors
+        ) {
+            this(timestamp, status, code, message, fieldErrors, null);
+        }
+    }
+
+    @ExceptionHandler(InsufficientStockException.class)
+    public ResponseEntity<ErrorResponse> handleInsufficientStock(InsufficientStockException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ErrorResponse(
+                        Instant.now(),
+                        HttpStatus.CONFLICT.value(),
+                        ex.getCode(),
+                        ex.getMessage(),
+                        null,
+                        ex.toDetailsMap()
+                ));
+    }
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ErrorResponse> handleApiException(ApiException ex) {
@@ -54,8 +80,12 @@ public class GlobalExceptionHandler {
                 .body(new ErrorResponse(Instant.now(), 400, "VALIDATION_FAILED", ex.getMessage(), null));
     }
 
-    @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
-    public ResponseEntity<ErrorResponse> handleOptimisticLock(ObjectOptimisticLockingFailureException ex) {
+    @ExceptionHandler({
+            ObjectOptimisticLockingFailureException.class,
+            PessimisticLockingFailureException.class,
+            ConcurrencyFailureException.class
+    })
+    public ResponseEntity<ErrorResponse> handleOptimisticLock(Exception ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(new ErrorResponse(
                         Instant.now(),

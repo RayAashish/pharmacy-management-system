@@ -221,33 +221,65 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           )}
 
-          {/* Active Terminal Selector */}
+          {/* Active Terminal Selector + Live Sync Pulse */}
           {isSuperAdmin ? (
-            <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#0F766E]">
+            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#0F766E]">
               <Monitor className="w-3.5 h-3.5" />
               <span>Platform-Console</span>
+              <span
+                title={realtimeConnected ? 'Real-Time Multi-Counter Sync Active' : 'Real-Time Sync Reconnecting'}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
+                  realtimeConnected
+                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    realtimeConnected ? 'bg-[#10B981] animate-pulse' : 'bg-[#F59E0B] animate-pulse'
+                  }`}
+                />
+                <span className="hidden xl:inline">{realtimeConnected ? 'Live Sync' : 'Syncing'}</span>
+              </span>
             </div>
           ) : (
-            <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-white text-xs">
-              <Monitor className="w-3.5 h-3.5 text-[#0F766E]" />
-              <select
-                aria-label="Active Terminal"
-                value={terminalCode}
-                onChange={(e) => {
-                  const chosen = activeTerminals.find((t) => t.code === e.target.value);
-                  if (chosen) onSwitchTerminal(chosen);
-                }}
-                className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer max-w-[115px] xl:max-w-[140px]"
+            <div className="inline-flex items-center gap-1.5">
+              <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-white text-xs">
+                <Monitor className="w-3.5 h-3.5 text-[#0F766E]" />
+                <select
+                  aria-label="Active Terminal"
+                  value={terminalCode}
+                  onChange={(e) => {
+                    const chosen = activeTerminals.find((t) => t.code === e.target.value);
+                    if (chosen) onSwitchTerminal(chosen);
+                  }}
+                  className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer max-w-[115px] xl:max-w-[140px]"
+                >
+                  {activeTerminals.map((t) => (
+                    <option key={t.id} value={t.code}>
+                      {t.displayName || t.name}
+                    </option>
+                  ))}
+                  {!activeTerminals.some((t) => t.code === terminalCode) && (
+                    <option value={terminalCode}>{terminalCode}</option>
+                  )}
+                </select>
+              </div>
+              <span
+                title={realtimeConnected ? 'Real-Time Multi-Counter Sync Active' : 'Real-Time Sync Reconnecting'}
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded border text-[10px] font-medium whitespace-nowrap ${
+                  realtimeConnected
+                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                }`}
               >
-                {activeTerminals.map((t) => (
-                  <option key={t.id} value={t.code}>
-                    {t.displayName || t.name}
-                  </option>
-                ))}
-                {!activeTerminals.some((t) => t.code === terminalCode) && (
-                  <option value={terminalCode}>{terminalCode}</option>
-                )}
-              </select>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    realtimeConnected ? 'bg-[#10B981] animate-pulse' : 'bg-[#F59E0B] animate-pulse'
+                  }`}
+                />
+                <span className="hidden xl:inline">{realtimeConnected ? 'Live Sync' : 'Syncing'}</span>
+              </span>
             </div>
           )}
 

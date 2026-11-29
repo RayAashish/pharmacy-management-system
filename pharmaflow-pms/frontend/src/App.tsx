@@ -24,9 +24,9 @@ import {
 import { pharmaApi } from './services/pharmaApi';
 import {
   emitRealtimeTopics,
-  startRealtimeStream,
   subscribeRealtime,
 } from './services/realtimeSync';
+import { useTenantRealtimeSync } from './hooks/useTenantRealtimeSync';
 import {
   ActiveShiftStatusDto,
   BackupOverviewDto,
@@ -289,11 +289,10 @@ export const App: React.FC = () => {
   }, [token, user?.role, refreshSystemContext]);
 
   // Real-time SSE stream + auto-reconnect when backend restarts mid-session
-  useEffect(() => {
-    if (!token || serverBooting) return;
-
-    const stopSse = startRealtimeStream(
-      (connected) => {
+  useTenantRealtimeSync({
+    enabled: Boolean(token && !serverBooting),
+    onConnectionChange: useCallback(
+      (connected: boolean) => {
         setRealtimeConnected(connected);
         if (connected && wasDisconnectedRef.current) {
           wasDisconnectedRef.current = false;
@@ -301,10 +300,13 @@ export const App: React.FC = () => {
           void refreshSystemContext();
         }
       },
-      () => {
-        handleLogout();
-      }
-    );
+      [refreshSystemContext]
+    ),
+    onUnauthorized: handleLogout,
+  });
+
+  useEffect(() => {
+    if (!token || serverBooting) return;
 
     const unsubscribeApp = subscribeRealtime(
       ['SETTINGS', 'TERMINALS', 'BACKUPS', 'SHIFTS', 'RECONNECTED'],
@@ -334,7 +336,6 @@ export const App: React.FC = () => {
     );
 
     return () => {
-      stopSse();
       unsubscribeApp();
     };
   }, [token, serverBooting, user?.role, handleLogout, refreshSystemContext]);

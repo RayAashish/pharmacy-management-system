@@ -34,6 +34,7 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -48,6 +49,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -411,13 +417,13 @@ public class InventoryServiceImpl implements InventoryService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public InventoryDtos.StockAdjustmentDto adjustStock(InventoryDtos.StockAdjustmentRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();
         if (request.deltaBaseUnits() == 0) {
             throw new BusinessRuleException("ZERO_ADJUSTMENT", "Adjustment quantity cannot be zero");
         }
-        StockBatch batch = stockBatchRepository.findByIdAndTenantId(request.batchId(), tenantId)
+        StockBatch batch = stockBatchRepository.findAndLockByIdAndTenantId(request.batchId(), tenantId)
                 .orElseThrow(() -> new NotFoundException("Stock batch not found: " + request.batchId()));
         CatalogDtos.MedicineItemDto item = catalogService.getMedicine(batch.getItemId());
 
@@ -434,9 +440,22 @@ public class InventoryServiceImpl implements InventoryService {
                 "baseUnitsAvailable", previous
         );
 
-        batch.setBaseUnitsAvailable(updated);
-        batch.setUpdatedAt(Instant.now());
-        stockBatchRepository.saveAndFlush(batch);
+        Long batchId = Objects.requireNonNull(batch.getId());
+        if (request.deltaBaseUnits() < 0) {
+            long deductQty = Math.abs(request.deltaBaseUnits());
+            int rows = stockBatchRepository.decrementAvailableStockAtomic(tenantId, batchId, deductQty);
+            if (rows != 1) {
+                throw new InsufficientStockException(
+                        "Insufficient stock in batch " + batch.getBatchNumber() + " for " + item.brandName(),
+                        item.id(),
+                        item.brandName(),
+                        deductQty,
+                        previous
+                );
+            }
+        } else {
+            stockBatchRepository.incrementAvailableStockAtomic(tenantId, batchId, request.deltaBaseUnits());
+        }
 
         StockAdjustment adj = new StockAdjustment();
         adj.setTenantId(tenantId);
@@ -502,16 +521,21 @@ public class InventoryServiceImpl implements InventoryService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<InventoryDtos.AllocatedBatchSlice> allocateForSale(List<InventoryDtos.BatchAllocationRequest> requests) {
         if (requests.isEmpty()) {
             throw new BusinessRuleException("EMPTY_ALLOCATION", "At least one line item is required");
         }
         UUID tenantId = SecurityUtils.currentTenantId();
-        Set<Long> itemIds = requests.stream().map(InventoryDtos.BatchAllocationRequest::itemId).collect(Collectors.toSet());
-        Map<Long, CatalogDtos.MedicineItemDto> items = catalogService.getMedicinesByIds(itemIds);
+        // Step A: Sort medicine IDs deterministically before acquiring FOR UPDATE locks to prevent cross-counter deadlocks
+        List<Long> sortedItemIds = requests.stream()
+                .map(InventoryDtos.BatchAllocationRequest::itemId)
+                .distinct()
+                .sorted()
+                .toList();
+        Map<Long, CatalogDtos.MedicineItemDto> items = catalogService.getMedicinesByIds(sortedItemIds);
         Map<Long, List<StockBatch>> batchesByItem = stockBatchRepository
-                .findByTenantIdAndItemIdInOrderByExpiryDateAscIdAsc(tenantId, itemIds)
+                .findAndLockByTenantIdAndItemIdsOrderByFefo(tenantId, sortedItemIds)
                 .stream()
                 .collect(Collectors.groupingBy(
                         StockBatch::getItemId,
@@ -521,7 +545,8 @@ public class InventoryServiceImpl implements InventoryService {
 
         LocalDate today = LocalDate.now();
         List<InventoryDtos.AllocatedBatchSlice> slices = new ArrayList<>();
-        List<StockBatch> touchedBatches = new ArrayList<>();
+        Map<Long, Long> plannedDeductionsByBatchId = new TreeMap<>();
+        Map<Long, CatalogDtos.MedicineItemDto> batchToItemMap = new LinkedHashMap<>();
 
         for (InventoryDtos.BatchAllocationRequest req : requests) {
             CatalogDtos.MedicineItemDto item = items.get(req.itemId());
@@ -549,20 +574,25 @@ public class InventoryServiceImpl implements InventoryService {
                     throw new BusinessRuleException("BATCH_EXPIRED",
                             "Batch " + manualBatch.getBatchNumber() + " of " + item.brandName() + " is expired (" + manualBatch.getExpiryDate() + ") and blocked.");
                 }
-                if (manualBatch.getBaseUnitsAvailable() < neededBaseUnits) {
-                    throw new InsufficientStockException(
-                            "Insufficient stock in batch " + manualBatch.getBatchNumber() + " for " + item.brandName()
-                                    + ": requested " + neededBaseUnits + " units, available " + manualBatch.getBaseUnitsAvailable()
-                    );
+                Long batchId = Objects.requireNonNull(manualBatch.getId());
+                long availableNow = Math.max(
+                        0L,
+                        manualBatch.getBaseUnitsAvailable() - plannedDeductionsByBatchId.getOrDefault(batchId, 0L)
+                );
+                if (availableNow < neededBaseUnits) {
+                    String msg = availableNow == 0
+                            ? "Stock just sold out on another counter (0 remaining in batch " + manualBatch.getBatchNumber() + ") for " + item.brandName()
+                            : "Insufficient stock in batch " + manualBatch.getBatchNumber() + " for " + item.brandName()
+                                    + ": requested " + neededBaseUnits + " units, available " + availableNow;
+                    throw new InsufficientStockException(msg, item.id(), item.brandName(), neededBaseUnits, availableNow);
                 }
-                manualBatch.setBaseUnitsAvailable(manualBatch.getBaseUnitsAvailable() - neededBaseUnits);
-                manualBatch.setUpdatedAt(Instant.now());
-                touchedBatches.add(manualBatch);
+                plannedDeductionsByBatchId.merge(batchId, neededBaseUnits, Long::sum);
+                batchToItemMap.put(batchId, item);
 
                 slices.add(new InventoryDtos.AllocatedBatchSlice(
                         req.requestIndex(),
                         item.id(),
-                        Objects.requireNonNull(manualBatch.getId()),
+                        batchId,
                         req.requestedBatchId(),
                         manualBatch.getBatchNumber(),
                         manualBatch.getExpiryDate(),
@@ -574,15 +604,22 @@ public class InventoryServiceImpl implements InventoryService {
                 ));
             } else {
                 List<StockBatch> validBatches = itemBatches.stream()
-                        .filter(b -> b.getExpiryDate().isAfter(today) && b.getBaseUnitsAvailable() > 0)
+                        .filter(b -> {
+                            Long bid = Objects.requireNonNull(b.getId());
+                            long avail = b.getBaseUnitsAvailable() - plannedDeductionsByBatchId.getOrDefault(bid, 0L);
+                            return b.getExpiryDate().isAfter(today) && avail > 0;
+                        })
                         .toList();
 
-                long totalAvailable = validBatches.stream().mapToLong(StockBatch::getBaseUnitsAvailable).sum();
+                long totalAvailable = validBatches.stream()
+                        .mapToLong(b -> b.getBaseUnitsAvailable() - plannedDeductionsByBatchId.getOrDefault(Objects.requireNonNull(b.getId()), 0L))
+                        .sum();
                 if (totalAvailable < neededBaseUnits) {
-                    throw new InsufficientStockException(
-                            "Insufficient non-expired stock for " + item.brandName()
-                                    + ": requested " + neededBaseUnits + " units, available " + totalAvailable
-                    );
+                    String msg = totalAvailable == 0
+                            ? "Stock just sold out on another counter (0 units remaining) for " + item.brandName()
+                            : "Insufficient non-expired stock for " + item.brandName()
+                                    + ": requested " + neededBaseUnits + " units, available " + totalAvailable;
+                    throw new InsufficientStockException(msg, item.id(), item.brandName(), neededBaseUnits, totalAvailable);
                 }
 
                 long remaining = neededBaseUnits;
@@ -590,14 +627,14 @@ public class InventoryServiceImpl implements InventoryService {
                     if (remaining == 0) {
                         break;
                     }
-                    long available = batch.getBaseUnitsAvailable();
+                    Long batchId = Objects.requireNonNull(batch.getId());
+                    long available = batch.getBaseUnitsAvailable() - plannedDeductionsByBatchId.getOrDefault(batchId, 0L);
                     if (available <= 0) {
                         continue;
                     }
                     long take = Math.min(remaining, available);
-                    batch.setBaseUnitsAvailable(available - take);
-                    batch.setUpdatedAt(Instant.now());
-                    touchedBatches.add(batch);
+                    plannedDeductionsByBatchId.merge(batchId, take, Long::sum);
+                    batchToItemMap.put(batchId, item);
                     remaining -= take;
 
                     SellUnitMode effectiveMode;
@@ -613,7 +650,7 @@ public class InventoryServiceImpl implements InventoryService {
                     slices.add(new InventoryDtos.AllocatedBatchSlice(
                             req.requestIndex(),
                             item.id(),
-                            Objects.requireNonNull(batch.getId()),
+                            batchId,
                             null,
                             batch.getBatchNumber(),
                             batch.getExpiryDate(),
@@ -627,47 +664,58 @@ public class InventoryServiceImpl implements InventoryService {
             }
         }
 
-        if (!touchedBatches.isEmpty()) {
-            stockBatchRepository.saveAllAndFlush(touchedBatches);
+        // Step B: Execute atomic SQL decrements guarded by AND base_units_available >= :qty in sorted batchId order
+        for (Map.Entry<Long, Long> deduction : plannedDeductionsByBatchId.entrySet()) {
+            Long batchId = deduction.getKey();
+            long deductQty = deduction.getValue();
+            int updatedRows = stockBatchRepository.decrementAvailableStockAtomic(tenantId, batchId, deductQty);
+            if (updatedRows != 1) {
+                CatalogDtos.MedicineItemDto item = batchToItemMap.get(batchId);
+                String name = item != null ? item.brandName() : "Medicine";
+                throw new InsufficientStockException(
+                        "Stock just sold out on another counter while completing checkout for " + name + ".",
+                        item != null ? item.id() : null,
+                        name,
+                        deductQty,
+                        0L
+                );
+            }
         }
         return slices;
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void restoreStockForVoid(List<InventoryDtos.BatchRestoreRequest> restores) {
         if (restores.isEmpty()) {
             return;
         }
         UUID tenantId = SecurityUtils.currentTenantId();
-        Map<Long, Long> restoreTotals = new LinkedHashMap<>();
+        Map<Long, Long> restoreTotals = new TreeMap<>();
         for (InventoryDtos.BatchRestoreRequest r : restores) {
             restoreTotals.merge(r.batchId(), r.baseUnitsToRestore(), Long::sum);
         }
-        List<StockBatch> batches = stockBatchRepository.findByTenantIdAndIdIn(tenantId, restoreTotals.keySet());
+        List<StockBatch> batches = stockBatchRepository.findAndLockByTenantIdAndIdInOrderByIdAsc(tenantId, restoreTotals.keySet());
         Map<Long, StockBatch> batchMap = batches.stream()
                 .filter(b -> b.getId() != null)
                 .collect(Collectors.toMap(b -> Objects.requireNonNull(b.getId()), b -> b));
 
         for (Map.Entry<Long, Long> entry : restoreTotals.entrySet()) {
-            StockBatch batch = batchMap.get(entry.getKey());
-            if (batch == null) {
+            if (!batchMap.containsKey(entry.getKey())) {
                 throw new NotFoundException("Batch not found for void restoration: " + entry.getKey());
             }
-            batch.setBaseUnitsAvailable(batch.getBaseUnitsAvailable() + entry.getValue());
-            batch.setUpdatedAt(Instant.now());
+            stockBatchRepository.incrementAvailableStockAtomic(tenantId, entry.getKey(), entry.getValue());
         }
-        stockBatchRepository.saveAllAndFlush(batches);
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public InventoryDtos.StockBatchSnapshotDto restoreBatchForResellableReturn(Long batchId, long baseUnitsToRestore) {
         if (baseUnitsToRestore <= 0) {
             throw new BusinessRuleException("INVALID_RETURN_QUANTITY", "Returned quantity must be positive.");
         }
         UUID tenantId = SecurityUtils.currentTenantId();
-        StockBatch batch = stockBatchRepository.findByIdAndTenantId(batchId, tenantId)
+        StockBatch batch = stockBatchRepository.findAndLockByIdAndTenantId(batchId, tenantId)
                 .orElseThrow(() -> new NotFoundException("Batch not found for return restoration: " + batchId));
         if (!batch.getExpiryDate().isAfter(LocalDate.now())) {
             throw new BusinessRuleException(
@@ -676,10 +724,10 @@ public class InventoryServiceImpl implements InventoryService {
                             + " and cannot be restored to resellable shelf stock. Route to QUARANTINE_EXPIRED instead."
             );
         }
-        batch.setBaseUnitsAvailable(batch.getBaseUnitsAvailable() + baseUnitsToRestore);
-        batch.setUpdatedAt(Instant.now());
-        StockBatch saved = stockBatchRepository.saveAndFlush(batch);
-        return toBatchSnapshot(saved);
+        stockBatchRepository.incrementAvailableStockAtomic(tenantId, batchId, baseUnitsToRestore);
+        StockBatch refreshed = stockBatchRepository.findByIdAndTenantId(batchId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Batch not found after return restoration: " + batchId));
+        return toBatchSnapshot(refreshed);
     }
 
     @Override
@@ -705,22 +753,40 @@ public class InventoryServiceImpl implements InventoryService {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public InventoryDtos.QuarantineStockLogDto recordManualQuarantine(InventoryDtos.CreateQuarantineRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();
         String sourceType = request.sourceType().trim().toUpperCase();
         if (!"SHELF_DAMAGE".equals(sourceType) && !"EXPIRED".equals(sourceType)) {
             throw new BusinessRuleException("INVALID_QUARANTINE_SOURCE", "Manual quarantine source must be SHELF_DAMAGE or EXPIRED.");
         }
-        StockBatch batch = stockBatchRepository.findByIdAndTenantId(request.batchId(), tenantId)
+        StockBatch batch = stockBatchRepository.findAndLockByIdAndTenantId(request.batchId(), tenantId)
                 .orElseThrow(() -> new NotFoundException("Stock batch not found: " + request.batchId()));
-        if (batch.getBaseUnitsAvailable() < request.baseUnits()) {
-            throw new InsufficientStockException("Cannot quarantine more units than available in batch " + batch.getBatchNumber());
-        }
         long previous = batch.getBaseUnitsAvailable();
-        batch.setBaseUnitsAvailable(previous - request.baseUnits());
-        batch.setUpdatedAt(Instant.now());
-        stockBatchRepository.saveAndFlush(batch);
+        if (previous < request.baseUnits()) {
+            throw new InsufficientStockException(
+                    "Cannot quarantine more units than available in batch " + batch.getBatchNumber(),
+                    batch.getItemId(),
+                    null,
+                    request.baseUnits(),
+                    previous
+            );
+        }
+        int rows = stockBatchRepository.decrementAvailableStockAtomic(
+                tenantId,
+                Objects.requireNonNull(batch.getId()),
+                request.baseUnits()
+        );
+        if (rows != 1) {
+            throw new InsufficientStockException(
+                    "Cannot quarantine more units than available in batch " + batch.getBatchNumber(),
+                    batch.getItemId(),
+                    null,
+                    request.baseUnits(),
+                    previous
+            );
+        }
+        long remainingAfterQuarantine = previous - request.baseUnits();
 
         StockAdjustment adj = new StockAdjustment();
         adj.setTenantId(tenantId);
@@ -728,7 +794,7 @@ public class InventoryServiceImpl implements InventoryService {
         adj.setItemId(batch.getItemId());
         adj.setDeltaBaseUnits(-request.baseUnits());
         adj.setPreviousBaseUnits(previous);
-        adj.setNewBaseUnits(batch.getBaseUnitsAvailable());
+        adj.setNewBaseUnits(remainingAfterQuarantine);
         adj.setAdjustmentType("EXPIRED".equals(sourceType) ? AdjustmentType.EXPIRED_WRITE_OFF : AdjustmentType.DAMAGED);
         adj.setReason("Quarantined: " + request.reason().trim());
         adj.setAdjustedBy(SecurityUtils.currentUsername());
@@ -884,7 +950,7 @@ public class InventoryServiceImpl implements InventoryService {
                 }
             }
 
-            StockBatch batch = stockBatchRepository.findByIdAndTenantId(lineReq.batchId(), tenantId)
+            StockBatch batch = stockBatchRepository.findAndLockByIdAndTenantId(lineReq.batchId(), tenantId)
                     .orElseThrow(() -> new NotFoundException("Stock batch not found: " + lineReq.batchId()));
             CatalogDtos.MedicineItemDto med = catalogService.getMedicine(batch.getItemId());
             itemIds.add(med.id());
@@ -901,12 +967,28 @@ public class InventoryServiceImpl implements InventoryService {
                 if (prevAvail < lineReq.baseUnitsReturned()) {
                     throw new InsufficientStockException(
                             "Insufficient batch units in " + batch.getBatchNumber() + " to return to supplier ("
-                                    + prevAvail + " available, " + lineReq.baseUnitsReturned() + " requested)"
+                                    + prevAvail + " available, " + lineReq.baseUnitsReturned() + " requested)",
+                            med.id(),
+                            med.brandName(),
+                            lineReq.baseUnitsReturned(),
+                            prevAvail
                     );
                 }
-                batch.setBaseUnitsAvailable(prevAvail - lineReq.baseUnitsReturned());
-                batch.setUpdatedAt(Instant.now());
-                stockBatchRepository.saveAndFlush(batch);
+                int rows = stockBatchRepository.decrementAvailableStockAtomic(
+                        tenantId,
+                        Objects.requireNonNull(batch.getId()),
+                        lineReq.baseUnitsReturned()
+                );
+                if (rows != 1) {
+                    throw new InsufficientStockException(
+                            "Insufficient batch units in " + batch.getBatchNumber() + " for " + med.brandName(),
+                            med.id(),
+                            med.brandName(),
+                            lineReq.baseUnitsReturned(),
+                            prevAvail
+                    );
+                }
+                long remainingAvail = prevAvail - lineReq.baseUnitsReturned();
 
                 StockAdjustment adj = new StockAdjustment();
                 adj.setTenantId(tenantId);
@@ -914,7 +996,7 @@ public class InventoryServiceImpl implements InventoryService {
                 adj.setItemId(med.id());
                 adj.setDeltaBaseUnits(-lineReq.baseUnitsReturned());
                 adj.setPreviousBaseUnits(prevAvail);
-                adj.setNewBaseUnits(batch.getBaseUnitsAvailable());
+                adj.setNewBaseUnits(remainingAvail);
                 adj.setAdjustmentType(AdjustmentType.RETURN_TO_SUPPLIER);
                 adj.setReason(lineReq.reason() != null && !lineReq.reason().isBlank()
                         ? lineReq.reason().trim()

@@ -59,6 +59,7 @@ public class BillingServiceImpl implements BillingService {
     private final SalesReturnService salesReturnService;
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate readCommittedTxTemplate;
     private final ObjectMapper objectMapper;
 
     public BillingServiceImpl(
@@ -82,6 +83,10 @@ public class BillingServiceImpl implements BillingService {
         this.salesReturnService = salesReturnService;
         this.eventPublisher = eventPublisher;
         this.transactionTemplate = transactionTemplate;
+        this.readCommittedTxTemplate = new TransactionTemplate(
+                Objects.requireNonNull(transactionTemplate.getTransactionManager())
+        );
+        this.readCommittedTxTemplate.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.objectMapper = objectMapper;
     }
 
@@ -90,11 +95,11 @@ public class BillingServiceImpl implements BillingService {
         UUID tenantId = SecurityUtils.currentTenantId();
         for (int attempt = 1; attempt <= MAX_OPTIMISTIC_RETRIES; attempt++) {
             try {
-                BillingDtos.SalesBillDto result = transactionTemplate.execute(status -> executeFinalizeBill(tenantId, request));
+                BillingDtos.SalesBillDto result = readCommittedTxTemplate.execute(status -> executeFinalizeBill(tenantId, request));
                 if (result != null) {
                     return result;
                 }
-            } catch (ObjectOptimisticLockingFailureException ex) {
+            } catch (ObjectOptimisticLockingFailureException | org.springframework.dao.PessimisticLockingFailureException ex) {
                 if (attempt == MAX_OPTIMISTIC_RETRIES) {
                     throw new ConcurrencyConflictException("Stock batch was updated concurrently by another terminal. Please retry checkout.");
                 }

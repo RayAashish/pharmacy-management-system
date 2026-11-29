@@ -34,6 +34,11 @@ public class S3CompatibleCloudSyncAdapter implements CloudBackupPort {
     }
 
     @Override
+    public String getConfiguredEndpoint(CloudProvider provider) {
+        return configFor(provider).getEndpoint();
+    }
+
+    @Override
     public String uploadEncryptedSnapshot(CloudProvider provider, String objectKey, byte[] encryptedBytes) {
         BackupCloudProperties.ProviderConfig cfg = configFor(provider);
         if (!cfg.isConfigured()) {
