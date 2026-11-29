@@ -24,7 +24,7 @@ public class TenantAiSettings {
     private @Nullable String geminiApiKeyEncrypted;
 
     @Column(name = "preferred_vision_model", nullable = false, length = 80)
-    private String preferredVisionModel = "gemini-2.5-flash";
+    private String preferredVisionModel = "gemini-3.5-flash";
 
     @Column(name = "monthly_scan_count", nullable = false)
     private int monthlyScanCount = 0;

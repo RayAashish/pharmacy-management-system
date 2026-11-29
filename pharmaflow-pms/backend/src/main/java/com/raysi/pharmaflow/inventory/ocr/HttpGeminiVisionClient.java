@@ -13,18 +13,27 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 public class HttpGeminiVisionClient implements GeminiVisionClient {
 
     private static final String GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
+    private static final List<String> MODEL_FALLBACK_ORDER = List.of(
+            "gemini-3.5-flash",
+            "gemini-3-flash-preview",
+            "gemini-3.1-flash-lite",
+            "gemini-3.8-flash"
+    );
     private static final String EXTRACTION_PROMPT = """
             You are a clinical pharmacy wholesale purchase invoice parser.
             Extract header details and EVERY medicine line item accurately into strict JSON matching the schema.
@@ -86,27 +95,66 @@ public class HttpGeminiVisionClient implements GeminiVisionClient {
     @Override
     public InvoiceOcrDtos.AiScannerTestResponse testKey(String apiKey, String model, String source) {
         try {
-            String safeModel = URLEncoder.encode(model.trim(), StandardCharsets.UTF_8);
+            List<String> candidates = candidateModels(model);
+            String bodyJson = objectMapper.writeValueAsString(Map.of(
+                    "contents", List.of(Map.of("role", "user", "parts", List.of(Map.of("text", "Reply OK")))),
+                    "generationConfig", Map.of("temperature", 0.0, "maxOutputTokens", 8)
+            ));
             String safeKey = URLEncoder.encode(apiKey.trim(), StandardCharsets.UTF_8);
-            URI uri = URI.create(GEMINI_BASE + safeModel + "?key=" + safeKey);
-            HttpRequest request = HttpRequest.newBuilder(uri)
-                    .timeout(Duration.ofSeconds(10))
-                    .GET()
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+
+            HttpResponse<String> lastResponse = null;
+            int firstFailureStatus = 0;
+            String requestedModel = candidates.getFirst();
+            for (String candidate : candidates) {
+                String safeModel = URLEncoder.encode(candidate, StandardCharsets.UTF_8);
+                URI uri = URI.create(GEMINI_BASE + safeModel + ":generateContent?key=" + safeKey);
+                HttpRequest request = HttpRequest.newBuilder(uri)
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(bodyJson))
+                        .build();
+                try {
+                    HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                    if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                        String note;
+                        if (candidate.equals(requestedModel)) {
+                            note = "Gemini API verified cleanly for " + candidate + " (" + source + ").";
+                        } else if (firstFailureStatus == 404) {
+                            note = "Key verified via " + candidate + " (" + source + "). Note: '" + requestedModel + "' is deprecated for new keys — switch model to " + candidate + ".";
+                        } else {
+                            note = "Key verified via fallback model " + candidate + " (" + source + "; '" + requestedModel + "' was busy/timed out).";
+                        }
+                        return new InvoiceOcrDtos.AiScannerTestResponse(true, source, candidate, note);
+                    }
+                    lastResponse = response;
+                    if (firstFailureStatus == 0) {
+                        firstFailureStatus = response.statusCode();
+                    }
+                    if (!isRetryableModelStatus(response.statusCode())) {
+                        break;
+                    }
+                } catch (HttpTimeoutException timeoutEx) {
+                    if (firstFailureStatus == 0) {
+                        firstFailureStatus = 504;
+                    }
+                }
+            }
+
+            if (lastResponse == null && firstFailureStatus == 504) {
                 return new InvoiceOcrDtos.AiScannerTestResponse(
-                        true,
+                        false,
                         source,
                         model,
-                        "Gemini API verified cleanly for model " + model + " (" + source + ")."
+                        "Gemini API requests timed out across all fallback models. Check your internet connection."
                 );
             }
+            int status = lastResponse != null ? lastResponse.statusCode() : 500;
+            String detail = extractGoogleErrorMessage(lastResponse != null ? lastResponse.body() : null);
             return new InvoiceOcrDtos.AiScannerTestResponse(
                     false,
                     source,
                     model,
-                    "Gemini rejected API check (HTTP " + response.statusCode() + "). Verify your Google AI Studio key."
+                    "Gemini rejected API check (HTTP " + status + ")" + (detail != null ? ": " + detail : ". Verify your Google AI Studio key.")
             );
         } catch (Exception ex) {
             return new InvoiceOcrDtos.AiScannerTestResponse(
@@ -132,32 +180,80 @@ public class HttpGeminiVisionClient implements GeminiVisionClient {
                     "responseSchema", buildResponseSchema()
             ));
 
-            String safeModel = URLEncoder.encode(model.trim(), StandardCharsets.UTF_8);
+            String payloadJson = objectMapper.writeValueAsString(body);
             String safeKey = URLEncoder.encode(apiKey.trim(), StandardCharsets.UTF_8);
-            HttpRequest request = HttpRequest.newBuilder(URI.create(GEMINI_BASE + safeModel + ":generateContent?key=" + safeKey))
-                    .timeout(Duration.ofSeconds(45))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                    .build();
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            HttpResponse<String> lastFailure = null;
+            boolean timedOut = false;
+            for (String candidate : candidateModels(model)) {
+                String safeModel = URLEncoder.encode(candidate, StandardCharsets.UTF_8);
+                HttpRequest request = HttpRequest.newBuilder(URI.create(GEMINI_BASE + safeModel + ":generateContent?key=" + safeKey))
+                        .timeout(Duration.ofSeconds(25))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(payloadJson))
+                        .build();
+
+                try {
+                    HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                    if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                        JsonNode root = objectMapper.readTree(response.body());
+                        JsonNode textNode = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
+                        if (textNode.isMissingNode() || textNode.asString().isBlank()) {
+                            throw new BusinessRuleException("GEMINI_EMPTY_RESPONSE", "Gemini returned an empty extraction response.");
+                        }
+                        return parseExtractedInvoiceJson(textNode.asString());
+                    }
+                    lastFailure = response;
+                    if (!isRetryableModelStatus(response.statusCode())) {
+                        break;
+                    }
+                } catch (HttpTimeoutException timeoutEx) {
+                    timedOut = true;
+                }
+            }
+
+            if (lastFailure == null && timedOut) {
                 throw new BusinessRuleException(
-                        "GEMINI_API_ERROR",
-                        "Gemini extraction failed (HTTP " + response.statusCode() + "). Check your API key in Store & Backups -> AI Invoice Scanner."
+                        "GEMINI_TIMEOUT",
+                        "Gemini extraction timed out across active models. Retry in a few seconds."
                 );
             }
-
-            JsonNode root = objectMapper.readTree(response.body());
-            JsonNode textNode = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
-            if (textNode.isMissingNode() || textNode.asString().isBlank()) {
-                throw new BusinessRuleException("GEMINI_EMPTY_RESPONSE", "Gemini returned an empty extraction response.");
-            }
-            return parseExtractedInvoiceJson(textNode.asString());
+            int status = lastFailure != null ? lastFailure.statusCode() : 500;
+            String detail = extractGoogleErrorMessage(lastFailure != null ? lastFailure.body() : null);
+            throw new BusinessRuleException(
+                    "GEMINI_API_ERROR",
+                    "Gemini extraction failed (HTTP " + status + ")" + (detail != null ? ": " + detail : ". Check your API key in Store & Backups -> AI Invoice Scanner.")
+            );
         } catch (BusinessRuleException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new BusinessRuleException("GEMINI_REQUEST_FAILED", "Gemini vision request failed: " + ex.getMessage());
+        }
+    }
+
+    private static List<String> candidateModels(String preferredModel) {
+        Set<String> ordered = new LinkedHashSet<>();
+        if (preferredModel != null && !preferredModel.isBlank()) {
+            ordered.add(preferredModel.trim());
+        }
+        ordered.addAll(MODEL_FALLBACK_ORDER);
+        return List.copyOf(ordered);
+    }
+
+    private static boolean isRetryableModelStatus(int statusCode) {
+        return statusCode == 404 || statusCode == 429 || statusCode == 503;
+    }
+
+    private @Nullable String extractGoogleErrorMessage(@Nullable String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode errMsg = objectMapper.readTree(responseBody).path("error").path("message");
+            String msg = errMsg.asString("").trim();
+            return msg.isEmpty() ? null : (msg.length() > 220 ? msg.substring(0, 220) + "..." : msg);
+        } catch (Exception ex) {
+            return null;
         }
     }
 

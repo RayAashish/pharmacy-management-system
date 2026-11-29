@@ -239,7 +239,7 @@ public class AuthService {
                 tenantId
         );
         jdbcTemplate.update(
-                "INSERT INTO tenant_ai_settings (tenant_id, ai_scanner_enabled, preferred_vision_model, monthly_scan_count, updated_at) VALUES (?, TRUE, 'gemini-2.5-flash', 0, NOW()) ON CONFLICT (tenant_id) DO NOTHING",
+                "INSERT INTO tenant_ai_settings (tenant_id, ai_scanner_enabled, preferred_vision_model, monthly_scan_count, updated_at) VALUES (?, TRUE, 'gemini-3.5-flash', 0, NOW()) ON CONFLICT (tenant_id) DO NOTHING",
                 tenantId
         );
 

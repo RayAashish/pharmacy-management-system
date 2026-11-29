@@ -83,7 +83,7 @@ public class PurchaseScannerService {
             SnapshotCryptoService cryptoService,
             ApplicationEventPublisher eventPublisher,
             @Value("${pharmaflow.ai.gemini-api-key:}") String envFallbackGeminiKey,
-            @Value("${pharmaflow.ai.default-model:gemini-2.5-flash}") String defaultModel
+            @Value("${pharmaflow.ai.default-model:gemini-3.5-flash}") String defaultModel
     ) {
         this.aiSettingsRepository = aiSettingsRepository;
         this.scanLogRepository = scanLogRepository;

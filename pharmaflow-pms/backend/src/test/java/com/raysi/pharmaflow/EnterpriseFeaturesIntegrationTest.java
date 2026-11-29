@@ -97,7 +97,7 @@ class EnterpriseFeaturesIntegrationTest {
                                   "aiScannerEnabled": true,
                                   "geminiApiKey": "%s",
                                   "clearCustomKey": false,
-                                  "preferredVisionModel": "gemini-2.5-flash"
+                                  "preferredVisionModel": "gemini-3.5-flash"
                                 }
                                 """.formatted(fakeKey)))
                 .andExpect(status().isOk())

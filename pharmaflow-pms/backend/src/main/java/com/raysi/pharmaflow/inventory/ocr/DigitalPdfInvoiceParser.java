@@ -38,6 +38,11 @@ public final class DigitalPdfInvoiceParser {
     private static final Pattern COLUMN_ROW = Pattern.compile(
             "^\\s*(?:\\d+[.)]?\\s+)?([A-Za-z][A-Za-z0-9\\s.+\\-/()]{2,60}?)\\s{2,}([A-Z0-9][A-Z0-9\\-_/]{1,28})\\s+(\\d{4}-\\d{2}-\\d{2}|\\d{2}/\\d{2,4})\\s+(\\d+)(?:\\s+(\\d+))?(?:\\s+(\\d+))?\\s+([0-9]+(?:\\.[0-9]{1,2})?)\\s+([0-9]+(?:\\.[0-9]{1,2})?)(?:\\s+([0-9]+(?:\\.[0-9]{1,2})?))?(?:\\s+([0-9]+(?:\\.[0-9]{1,2})?))?\\s*$"
     );
+    // Matches standard distributor tax invoice rows using 1x10 / 1x15 pack specs & MRP-first pricing:
+    // 1 Augmentin 625 Duo Tablet AUG2619A 09/2028 1x10 20 2 210.00 168.00 5.0 0 3,192.00
+    private static final Pattern WHOLESALE_PACK_ROW = Pattern.compile(
+            "^\\s*(?:\\d+[.)]?\\s+)?(.*?)\\s*\\b([A-Z0-9]{3,}[A-Z0-9\\-_/]{1,24})\\s+(\\d{2}/\\d{4}|\\d{2}/\\d{2}|\\d{4}-\\d{2}-\\d{2})\\s+(\\d+)[xX×](\\d+)\\s+(\\d+)\\s+(\\d+)\\s+([0-9,]+(?:\\.[0-9]{1,2})?)\\s+([0-9,]+(?:\\.[0-9]{1,2})?)\\s+([0-9]+(?:\\.[0-9]{1,2})?)\\s+([0-9]+(?:\\.[0-9]{1,2})?)\\s+([0-9,]+(?:\\.[0-9]{1,2})?)\\s*$"
+    );
 
     private DigitalPdfInvoiceParser() {}
 
@@ -52,9 +57,10 @@ public final class DigitalPdfInvoiceParser {
         BigDecimal printedTotal = parseBigDecimal(extractGroup(GRAND_TOTAL_LINE, text));
 
         List<InvoiceOcrDtos.GeminiExtractedLine> rows = new ArrayList<>();
-        for (String rawLine : text.split("\\r?\\n")) {
-            String line = rawLine.trim();
-            if (line.isEmpty() || line.toLowerCase(Locale.ROOT).contains("medicine") && line.toLowerCase(Locale.ROOT).contains("batch")) {
+        String[] rawLines = text.split("\\r?\\n");
+        for (int i = 0; i < rawLines.length; i++) {
+            String line = rawLines[i].trim();
+            if (line.isEmpty() || (line.toLowerCase(Locale.ROOT).contains("medicine") && line.toLowerCase(Locale.ROOT).contains("batch"))) {
                 continue;
             }
             Matcher m = PIPE_ROW.matcher(line);
@@ -86,6 +92,36 @@ public final class DigitalPdfInvoiceParser {
                         BigDecimal.ZERO,
                         tax,
                         lineTotal
+                ));
+                continue;
+            }
+
+            Matcher wm = WHOLESALE_PACK_ROW.matcher(line);
+            if (wm.matches()) {
+                String namePart = wm.group(1) != null ? wm.group(1).trim() : "";
+                if (namePart.isEmpty() && i > 0) {
+                    namePart = rawLines[i - 1].trim().replaceFirst("^\\d+[.)]?\\s+", "");
+                }
+                if (namePart.length() < 2) {
+                    continue;
+                }
+                int packOuter = Math.max(1, parseInt(wm.group(4), 1));
+                int packInner = Math.max(1, parseInt(wm.group(5), 10));
+                int unitsPerPack = packOuter * packInner;
+                rows.add(new InvoiceOcrDtos.GeminiExtractedLine(
+                        namePart,
+                        null,
+                        inferDosageForm(namePart),
+                        wm.group(2).trim(),
+                        wm.group(3).trim(),
+                        parseInt(wm.group(6), 1),
+                        parseInt(wm.group(7), 0),
+                        unitsPerPack,
+                        parseBigDecimal(wm.group(8)),
+                        parseBigDecimal(wm.group(9)),
+                        parseBigDecimal(wm.group(10)),
+                        parseBigDecimal(wm.group(11)),
+                        parseBigDecimal(wm.group(12))
                 ));
             }
         }

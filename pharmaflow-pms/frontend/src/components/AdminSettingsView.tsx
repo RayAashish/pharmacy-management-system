@@ -124,7 +124,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   // AI Invoice Scanner Settings state
   const [aiSettings, setAiSettings] = useState<AiScannerSettingsDto | null>(null);
   const [aiEnabled, setAiEnabled] = useState(true);
-  const [aiModel, setAiModel] = useState('gemini-2.5-flash');
+  const [aiModel, setAiModel] = useState('gemini-3.5-flash');
   const [aiKeyInput, setAiKeyInput] = useState('');
   const [showAiKey, setShowAiKey] = useState(false);
   const [clearCustomAiKey, setClearCustomAiKey] = useState(false);
@@ -147,7 +147,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
       if (ai) {
         setAiSettings(ai);
         setAiEnabled(ai.aiScannerEnabled);
-        setAiModel(ai.preferredVisionModel || 'gemini-2.5-flash');
+        setAiModel(ai.preferredVisionModel || 'gemini-3.5-flash');
       }
     } catch (err) {
       setFeedback({
@@ -1038,8 +1038,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
               onChange={(e) => setAiModel(e.target.value)}
               className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white font-mono-num"
             >
-              <option value="gemini-2.5-flash">gemini-2.5-flash (Fast OCR)</option>
-              <option value="gemini-2.5-pro">gemini-2.5-pro (High Precision)</option>
+              <option value="gemini-3.5-flash">gemini-3.5-flash (Recommended Stable OCR)</option>
+              <option value="gemini-3-flash-preview">gemini-3-flash-preview (Fast Fallback)</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Ultra Fast Lite)</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash (Latest Reasoning Flash)</option>
+              <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (High Precision)</option>
+              <option value="gemini-2.5-flash">gemini-2.5-flash (Legacy Auto-Fallback)</option>
             </select>
           </div>
 
@@ -1055,7 +1059,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 placeholder={
                   aiSettings?.hasCustomKey
                     ? 'Leave blank to keep existing encrypted key'
-                    : 'AIza... (optional; falls back to .env if set)'
+                    : 'AIza... or AQ.... (optional; falls back to .env if set)'
                 }
                 className="w-full pl-2.5 pr-8 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
               />

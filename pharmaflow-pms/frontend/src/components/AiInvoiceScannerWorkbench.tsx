@@ -318,7 +318,7 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
               )}
             </div>
             <p className="text-[11px] text-[#64748B]">
-              Digital PDFs extract instantaneously via PDFBox; scanned PDFs &amp; photos route cleanly to Gemini 2.5 Flash ({scannerStatus?.monthlyScanCount ?? 0} scans this month).
+              Digital PDFs extract instantaneously via PDFBox; scanned PDFs &amp; photos route cleanly to Gemini Vision ({scannerStatus?.monthlyScanCount ?? 0} scans this month).
             </p>
           </div>
         </div>
@@ -509,7 +509,7 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
               {scanning ? (
                 <div className="p-10 text-center text-[#64748B]">
                   <ScanLine className="w-6 h-6 text-[#0F766E] mx-auto mb-2 animate-pulse" />
-                  Running hybrid PDFBox / Gemini 2.5 Flash extraction...
+                  Running hybrid PDFBox / Gemini Vision extraction...
                 </div>
               ) : computedSummary.evaluated.length === 0 ? (
                 <div className="p-8 text-center text-[#64748B]">
@@ -768,7 +768,7 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
             Drop or choose a Wholesale Purchase Bill (PDF, JPG, PNG, WEBP)
           </div>
           <p className="text-xs text-[#64748B] mt-1 max-w-md mx-auto">
-            Digital supplier PDFs extract locally via PDFBox with zero API cost. Scanned PDFs &amp; phone photos are parsed cleanly into matched batches via Gemini 2.5 Flash.
+            Digital supplier PDFs extract locally via PDFBox with zero API cost. Scanned PDFs &amp; phone photos are parsed cleanly into matched batches via Gemini Vision.
           </p>
         </div>
       )}

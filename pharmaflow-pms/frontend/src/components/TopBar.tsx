@@ -76,17 +76,18 @@ export const TopBar: React.FC<TopBarProps> = ({
   const navItems: Array<{
     id: AppView;
     label: string;
+    compactLabel: string;
     icon: React.ReactNode;
     adminOnly?: boolean;
     superAdminOnly?: boolean;
   }> = [
-    { id: 'platform', label: 'Platform SaaS', icon: <Building2 className="w-4 h-4" />, superAdminOnly: true },
-    { id: 'pos', label: 'POS Billing', icon: <Receipt className="w-4 h-4" /> },
-    { id: 'purchases', label: 'Purchases & Debit', icon: <Truck className="w-4 h-4" /> },
-    { id: 'inventory', label: 'Inventory', icon: <Package className="w-4 h-4" /> },
-    { id: 'sales', label: 'Sales & Returns', icon: <ClipboardList className="w-4 h-4" /> },
-    { id: 'customers', label: 'Customers & Khata', icon: <Users className="w-4 h-4" /> },
-    { id: 'settings', label: 'Store & Backups', icon: <Settings className="w-4 h-4" />, adminOnly: true },
+    { id: 'platform', label: 'Platform SaaS', compactLabel: 'Platform', icon: <Building2 className="w-3.5 h-3.5" />, superAdminOnly: true },
+    { id: 'pos', label: 'POS Billing', compactLabel: 'POS', icon: <Receipt className="w-3.5 h-3.5" /> },
+    { id: 'purchases', label: 'Purchases & Debit', compactLabel: 'Purchases', icon: <Truck className="w-3.5 h-3.5" /> },
+    { id: 'inventory', label: 'Inventory', compactLabel: 'Inventory', icon: <Package className="w-3.5 h-3.5" /> },
+    { id: 'sales', label: 'Sales & Returns', compactLabel: 'Sales', icon: <ClipboardList className="w-3.5 h-3.5" /> },
+    { id: 'customers', label: 'Customers & Khata', compactLabel: 'Customers', icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'settings', label: 'Store & Backups', compactLabel: 'Settings', icon: <Settings className="w-3.5 h-3.5" />, adminOnly: true },
   ];
 
   const visibleNavItems = navItems.filter((item) => {
@@ -124,7 +125,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             size={24}
           />
           <div className="leading-tight min-w-0">
-            <div className="text-sm font-semibold text-[#0F172A] truncate max-w-[140px] sm:max-w-[170px]">
+            <div className="text-sm font-semibold text-[#0F172A] truncate max-w-[120px] xl:max-w-[165px]">
               {isSuperAdmin ? 'PharmaFlow SaaS Console' : storeSettings.storeName}
             </div>
             <div className="hidden 2xl:block text-[10px] text-[#64748B] tracking-wide uppercase">
@@ -136,22 +137,24 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {/* Center: Primary Navigation */}
-        <nav className="hidden md:flex flex-1 min-w-0 items-center gap-1 overflow-x-auto px-1">
+        <nav className="hidden md:flex flex-1 min-w-0 items-center gap-0.5 xl:gap-1 overflow-x-auto px-1">
           {visibleNavItems.map((item) => {
             const active = activeView === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
+                title={item.label}
                 onClick={() => onSelectView(item.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-md text-[11.5px] xl:text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'bg-[#F0FDFA] text-[#0F766E] border border-[#99F6E4]'
                     : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F8FAFC] border border-transparent'
                 }`}
               >
                 {item.icon}
-                <span>{item.label}</span>
+                <span className="hidden 2xl:inline">{item.label}</span>
+                <span className="2xl:hidden">{item.compactLabel}</span>
               </button>
             );
           })}
@@ -222,7 +225,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   const chosen = activeTerminals.find((t) => t.code === e.target.value);
                   if (chosen) onSwitchTerminal(chosen);
                 }}
-                className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer max-w-[140px]"
+                className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer max-w-[115px] xl:max-w-[140px]"
               >
                 {activeTerminals.map((t) => (
                   <option key={t.id} value={t.code}>
