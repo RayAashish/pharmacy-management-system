@@ -26,6 +26,7 @@ import {
 import { ApiError } from '../platform/apiClient';
 import { DesktopRuntimeStatus } from '../platform/tauriBridge';
 import { pharmaApi } from '../services/pharmaApi';
+import { subscribeRealtime } from '../services/realtimeSync';
 import {
   AiScannerSettingsDto,
   AiScannerTestResponse,
@@ -132,7 +133,8 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<AiScannerTestResponse | null>(null);
 
-  const loadAdminData = useCallback(async () => {
+  const loadAdminData = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
     try {
       const [bk, terms, usr, ai] = await Promise.all([
         pharmaApi.getBackups(),
@@ -146,19 +148,26 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
       onTerminalsUpdated(terms);
       if (ai) {
         setAiSettings(ai);
-        setAiEnabled(ai.aiScannerEnabled);
-        setAiModel(ai.preferredVisionModel || 'gemini-3.5-flash');
+        if (!silent) {
+          setAiEnabled(ai.aiScannerEnabled);
+          setAiModel(ai.preferredVisionModel || 'gemini-3.5-flash');
+        }
       }
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load admin configuration',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load admin configuration',
+        });
+      }
     }
   }, [onTerminalsUpdated]);
 
   useEffect(() => {
     void loadAdminData();
+    return subscribeRealtime(['BACKUPS', 'TERMINALS', 'SETTINGS', 'RECONNECTED'], () => {
+      void loadAdminData({ silent: true });
+    });
   }, [loadAdminData]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {

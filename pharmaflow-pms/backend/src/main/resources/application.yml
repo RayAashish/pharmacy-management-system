@@ -35,7 +35,7 @@ management:
 pharmaflow:
   jwt:
     secret: ${PHARMAFLOW_JWT_SECRET:PharmaFlowLocalDevSigningSecretKeyChangeInProduction2026UltraSecureKey!}
-    expiration-hours: 16
+    expiration-hours: ${PHARMAFLOW_JWT_EXPIRATION_HOURS:72}
   mail:
     enabled: ${MAIL_ENABLED:false}
     host: ${MAIL_HOST:smtp.gmail.com}

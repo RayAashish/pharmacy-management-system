@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { pharmaApi } from '../services/pharmaApi';
+import { subscribeRealtime } from '../services/realtimeSync';
 import { ApiError } from '../platform/apiClient';
 import {
   ControlledPatientDetails,
@@ -104,8 +105,11 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
 
-  const loadPosData = useCallback(async () => {
-    setLoadingCatalog(true);
+  const loadPosData = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    if (!silent) {
+      setLoadingCatalog(true);
+    }
     try {
       const [items, held, custs] = await Promise.all([
         pharmaApi.searchPosItems(),
@@ -115,13 +119,18 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
       setCatalog(items);
       setHeldBills(held);
       setCustomers(custs);
+      setFeedback((prev) => (prev?.kind === 'error' && prev.text.includes('Failed to load POS') ? null : prev));
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load POS catalog',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load POS catalog',
+        });
+      }
     } finally {
-      setLoadingCatalog(false);
+      if (!silent) {
+        setLoadingCatalog(false);
+      }
     }
   }, []);
 
@@ -221,6 +230,9 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   useEffect(() => {
     void loadPosData();
     searchInputRef.current?.focus();
+    return subscribeRealtime(['POS', 'INVENTORY', 'PURCHASES', 'CUSTOMERS', 'RECONNECTED'], () => {
+      void loadPosData({ silent: true });
+    });
   }, [loadPosData]);
 
   // Sub-5ms instant local search over preloaded POS catalog

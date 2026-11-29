@@ -145,6 +145,8 @@ export const pharmaApi = {
 
   me: () => apiClient.get<UserAccountDto>('/api/v1/auth/me'),
 
+  refreshSession: () => apiClient.post<LoginResponse>('/api/v1/auth/refresh'),
+
   heartbeat: (terminalCode: string) =>
     apiClient.post<void>(`/api/v1/terminals/${encodeURIComponent(terminalCode)}/heartbeat`),
 

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Server, ShieldAlert } from 'lucide-react';
 import { LoginView } from './components/LoginView';
 import { AppView, TopBar } from './components/TopBar';
 import { PosBillingView } from './components/PosBillingView';
@@ -11,7 +12,8 @@ import { PlatformAdminView } from './components/PlatformAdminView';
 import { ShiftZReportModal } from './components/ShiftZReportModal';
 import { DesktopConnectionModal } from './components/DesktopConnectionModal';
 import { ProfileSecurityModal } from './components/ProfileSecurityModal';
-import { ApiError } from './platform/apiClient';
+import { StoreLogo } from './components/StoreLogo';
+import { ApiError, apiClient } from './platform/apiClient';
 import { STORAGE_KEYS, storageAdapter } from './platform/storage';
 import {
   DesktopRuntimeStatus,
@@ -20,6 +22,11 @@ import {
   listenNativeEvent,
 } from './platform/tauriBridge';
 import { pharmaApi } from './services/pharmaApi';
+import {
+  emitRealtimeTopics,
+  startRealtimeStream,
+  subscribeRealtime,
+} from './services/realtimeSync';
 import {
   ActiveShiftStatusDto,
   BackupOverviewDto,
@@ -62,6 +69,14 @@ export const App: React.FC = () => {
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [trayFeedback, setTrayFeedback] = useState<string | null>(null);
 
+  // Server connection & auto-recovery gates so restarted desktop/web apps wait cleanly
+  // until backend + session refresh succeed instead of showing transient network errors.
+  const [serverBooting, setServerBooting] = useState<boolean>(() => Boolean(storageAdapter.getItem(STORAGE_KEYS.AUTH_TOKEN)));
+  const [serverReconnecting, setServerReconnecting] = useState(false);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const bootAttemptsRef = useRef(0);
+  const wasDisconnectedRef = useRef(false);
+
   const handleLogout = useCallback(() => {
     storageAdapter.removeItem(STORAGE_KEYS.AUTH_TOKEN);
     storageAdapter.removeItem(STORAGE_KEYS.AUTH_USER);
@@ -72,7 +87,31 @@ export const App: React.FC = () => {
     setUser(null);
     setStoreSettings(null);
     setShiftStatus(null);
+    setBackupOverview(null);
+    setTerminals([]);
+    setHealth(null);
+    setRealtimeConnected(false);
+    setServerBooting(false);
+    setServerReconnecting(false);
     setActiveView('pos');
+  }, []);
+
+  useEffect(() => {
+    apiClient.setUnauthorizedHandler(() => {
+      handleLogout();
+    });
+    return () => apiClient.setUnauthorizedHandler(undefined);
+  }, [handleLogout]);
+
+  const applyLoginSession = useCallback((res: LoginResponse) => {
+    storageAdapter.setItem(STORAGE_KEYS.AUTH_TOKEN, res.token);
+    storageAdapter.setJson(STORAGE_KEYS.AUTH_USER, res.user);
+    storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_CODE, res.terminalCode);
+    storageAdapter.setJson(STORAGE_KEYS.STORE_SETTINGS, res.storeSettings);
+    setToken(res.token);
+    setUser(res.user);
+    setTerminalCode(res.terminalCode);
+    setStoreSettings(res.storeSettings);
   }, []);
 
   const refreshShiftStatus = useCallback(async () => {
@@ -86,52 +125,103 @@ export const App: React.FC = () => {
   }, [token]);
 
   const refreshSystemContext = useCallback(async () => {
-    if (!token) return;
+    const activeToken = storageAdapter.getItem(STORAGE_KEYS.AUTH_TOKEN);
+    if (!activeToken) return false;
     try {
-      const currentUser = await pharmaApi.me();
-      setUser(currentUser);
-      storageAdapter.setJson(STORAGE_KEYS.AUTH_USER, currentUser);
+      const hlth = await pharmaApi.health();
+      setHealth(hlth);
 
-      if (currentUser.role === 'SUPER_ADMIN') {
-        const hlth = await pharmaApi.health().catch(() => null);
-        if (hlth) setHealth(hlth);
-        setActiveView('platform');
-        return;
+      const refreshed = await pharmaApi.refreshSession();
+      applyLoginSession(refreshed);
+
+      if (refreshed.user.role === 'SUPER_ADMIN') {
+        setActiveView((prev) => (prev === 'platform' ? prev : 'platform'));
+        return true;
       }
 
-      const [settings, terms, hlth, bks, activeShift] = await Promise.all([
+      const [settings, terms, bks, activeShift] = await Promise.all([
         pharmaApi.getSettings(),
         pharmaApi.listTerminals(),
-        pharmaApi.health().catch(() => null),
         pharmaApi.getBackups().catch(() => null),
         pharmaApi.getActiveShiftStatus().catch(() => null),
       ]);
       setStoreSettings(settings);
       storageAdapter.setJson(STORAGE_KEYS.STORE_SETTINGS, settings);
       setTerminals(terms);
-      if (hlth) setHealth(hlth);
       if (bks) setBackupOverview(bks);
       if (activeShift) setShiftStatus(activeShift);
 
-      // Ensure per-window sessionStorage captures matching terminalId
-      const matched = terms.find((t) => t.code === terminalCode) ?? terms.find((t) => t.active);
+      const currentTerm =
+        storageAdapter.getSessionItem(STORAGE_KEYS.TERMINAL_CODE) ?? refreshed.terminalCode;
+      const matched = terms.find((t) => t.code === currentTerm) ?? terms.find((t) => t.active);
       if (matched) {
         storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_CODE, matched.code);
         storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_ID, String(matched.id));
-        if (matched.code !== terminalCode) {
+        if (matched.code !== currentTerm) {
           setTerminalCode(matched.code);
         }
       }
+      return true;
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         handleLogout();
+        return false;
       }
+      return false;
     }
-  }, [token, terminalCode, handleLogout]);
+  }, [applyLoginSession, handleLogout]);
 
+  // Startup / Boot Readiness Gate: waits cleanly until local/LAN server is reachable & session refreshed
   useEffect(() => {
-    void refreshSystemContext();
-  }, [refreshSystemContext]);
+    if (!token) {
+      setServerBooting(false);
+      return;
+    }
+    if (!serverBooting) return;
+
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const tryBoot = async () => {
+      if (cancelled) return;
+      bootAttemptsRef.current += 1;
+      const ok = await refreshSystemContext();
+      if (cancelled) return;
+      if (ok) {
+        wasDisconnectedRef.current = false;
+        setServerReconnecting(false);
+        setServerBooting(false);
+        emitRealtimeTopics(
+          [
+            'RECONNECTED',
+            'POS',
+            'INVENTORY',
+            'PURCHASES',
+            'SALES',
+            'CUSTOMERS',
+            'SETTINGS',
+            'BACKUPS',
+            'SHIFTS',
+            'TERMINALS',
+            'PLATFORM',
+          ],
+          'APP_STARTUP_READY'
+        );
+      } else if (storageAdapter.getItem(STORAGE_KEYS.AUTH_TOKEN)) {
+        const delay = bootAttemptsRef.current < 15 ? 400 : 1200;
+        timer = window.setTimeout(() => {
+          void tryBoot();
+        }, delay);
+      }
+    };
+
+    void tryBoot();
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [token, serverBooting, desktopStatus?.serverUrl, desktopStatus?.state, refreshSystemContext]);
 
   // macOS Desktop runtime status + native tray event wiring
   useEffect(() => {
@@ -142,10 +232,23 @@ export const App: React.FC = () => {
       if (!active) return;
       setDesktopStatus(next);
       if (next.serverUrl) {
+        const prevUrl = storageAdapter.getItem(STORAGE_KEYS.API_BASE_URL);
         storageAdapter.setItem(STORAGE_KEYS.API_BASE_URL, next.serverUrl);
+        if (prevUrl && prevUrl !== next.serverUrl && storageAdapter.getItem(STORAGE_KEYS.AUTH_TOKEN)) {
+          setServerBooting(true);
+        }
       }
-      if (next.state === 'READY') {
-        void refreshSystemContext();
+      if (next.state === 'READY' && storageAdapter.getItem(STORAGE_KEYS.AUTH_TOKEN)) {
+        void refreshSystemContext().then((ok) => {
+          if (ok && active) {
+            setServerBooting(false);
+            setServerReconnecting(false);
+            emitRealtimeTopics(
+              ['RECONNECTED', 'POS', 'INVENTORY', 'PURCHASES', 'SALES', 'CUSTOMERS', 'SETTINGS', 'BACKUPS', 'SHIFTS', 'TERMINALS'],
+              'DESKTOP_READY'
+            );
+          }
+        });
       }
     };
 
@@ -185,28 +288,134 @@ export const App: React.FC = () => {
     };
   }, [token, user?.role, refreshSystemContext]);
 
-  // Periodic health & terminal heartbeat (every 25s)
+  // Real-time SSE stream + auto-reconnect when backend restarts mid-session
   useEffect(() => {
-    if (!token) return;
-    const timer = window.setInterval(() => {
-      void pharmaApi.health().then(setHealth).catch(() => null);
-      if (user?.role !== 'SUPER_ADMIN') {
-        void pharmaApi.heartbeat(terminalCode).catch(() => null);
+    if (!token || serverBooting) return;
+
+    const stopSse = startRealtimeStream(
+      (connected) => {
+        setRealtimeConnected(connected);
+        if (connected && wasDisconnectedRef.current) {
+          wasDisconnectedRef.current = false;
+          setServerReconnecting(false);
+          void refreshSystemContext();
+        }
+      },
+      () => {
+        handleLogout();
       }
-    }, 25000);
-    return () => window.clearInterval(timer);
-  }, [token, terminalCode, user?.role]);
+    );
+
+    const unsubscribeApp = subscribeRealtime(
+      ['SETTINGS', 'TERMINALS', 'BACKUPS', 'SHIFTS', 'RECONNECTED'],
+      () => {
+        void (async () => {
+          if (!storageAdapter.getItem(STORAGE_KEYS.AUTH_TOKEN)) return;
+          if (user?.role === 'SUPER_ADMIN') {
+            const hlth = await pharmaApi.health().catch(() => null);
+            if (hlth) setHealth(hlth);
+            return;
+          }
+          const [settings, terms, bks, activeShift] = await Promise.all([
+            pharmaApi.getSettings().catch(() => null),
+            pharmaApi.listTerminals().catch(() => null),
+            pharmaApi.getBackups().catch(() => null),
+            pharmaApi.getActiveShiftStatus().catch(() => null),
+          ]);
+          if (settings) {
+            setStoreSettings(settings);
+            storageAdapter.setJson(STORAGE_KEYS.STORE_SETTINGS, settings);
+          }
+          if (terms) setTerminals(terms);
+          if (bks) setBackupOverview(bks);
+          if (activeShift) setShiftStatus(activeShift);
+        })();
+      }
+    );
+
+    return () => {
+      stopSse();
+      unsubscribeApp();
+    };
+  }, [token, serverBooting, user?.role, handleLogout, refreshSystemContext]);
+
+  // Periodic health & terminal heartbeat + focus auto-recovery
+  useEffect(() => {
+    if (!token || serverBooting) return;
+
+    let timer: number | null = null;
+    let cancelled = false;
+
+    const checkConnectivity = async () => {
+      if (cancelled) return;
+      try {
+        const hlth = await pharmaApi.health();
+        setHealth(hlth);
+        if (wasDisconnectedRef.current) {
+          wasDisconnectedRef.current = false;
+          setServerReconnecting(false);
+          const recovered = await refreshSystemContext();
+          if (recovered) {
+            emitRealtimeTopics(
+              [
+                'RECONNECTED',
+                'POS',
+                'INVENTORY',
+                'PURCHASES',
+                'SALES',
+                'CUSTOMERS',
+                'SETTINGS',
+                'BACKUPS',
+                'SHIFTS',
+                'TERMINALS',
+                'PLATFORM',
+              ],
+              'HEALTH_RECOVERED'
+            );
+          }
+        } else if (user?.role !== 'SUPER_ADMIN') {
+          void pharmaApi.heartbeat(terminalCode).catch(() => null);
+        }
+      } catch {
+        wasDisconnectedRef.current = true;
+        setServerReconnecting(true);
+        setHealth((prev) =>
+          prev ? { ...prev, status: 'DOWN', database: 'DOWN' } : null
+        );
+      } finally {
+        if (!cancelled) {
+          const nextDelay = wasDisconnectedRef.current ? 1500 : 15000;
+          timer = window.setTimeout(() => {
+            void checkConnectivity();
+          }, nextDelay);
+        }
+      }
+    };
+
+    timer = window.setTimeout(() => {
+      void checkConnectivity();
+    }, 15000);
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        void checkConnectivity();
+      }
+    };
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+    };
+  }, [token, serverBooting, terminalCode, user?.role, refreshSystemContext]);
 
   const handleLoggedIn = (res: LoginResponse) => {
-    storageAdapter.setItem(STORAGE_KEYS.AUTH_TOKEN, res.token);
-    storageAdapter.setJson(STORAGE_KEYS.AUTH_USER, res.user);
-    storageAdapter.setSessionItem(STORAGE_KEYS.TERMINAL_CODE, res.terminalCode);
-    storageAdapter.setJson(STORAGE_KEYS.STORE_SETTINGS, res.storeSettings);
-
-    setToken(res.token);
-    setUser(res.user);
-    setTerminalCode(res.terminalCode);
-    setStoreSettings(res.storeSettings);
+    applyLoginSession(res);
+    setServerBooting(false);
+    setServerReconnecting(false);
     setActiveView(res.user.role === 'SUPER_ADMIN' ? 'platform' : 'pos');
   };
 
@@ -238,6 +447,75 @@ export const App: React.FC = () => {
     );
   }
 
+  if (token && serverBooting) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl shadow-sm p-6 w-full max-w-md text-center space-y-4">
+          <div className="flex justify-center">
+            <StoreLogo
+              logoUrl={storeSettings?.logoUrl ?? '/logo.svg'}
+              storeName={storeSettings?.storeName ?? 'PharmaFlow'}
+              size={44}
+            />
+          </div>
+          <div>
+            <h1 className="text-base font-semibold text-[#0F172A]">
+              {storeSettings?.storeName ?? 'PharmaFlow'}
+            </h1>
+            <p className="text-xs text-[#64748B] mt-1">
+              Restoring active session (@{user?.username ?? 'operator'}) · Starting local services...
+            </p>
+          </div>
+          <div className="px-3 py-2.5 rounded-lg bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-xs font-medium flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>{desktopStatus?.message ?? 'Connecting to PharmaFlow API server...'}</span>
+          </div>
+          {desktopStatus?.state === 'ERROR' && (
+            <div className="px-3 py-2 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-xs flex items-center gap-2 text-left">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>{desktopStatus.message}</span>
+            </div>
+          )}
+          <div className="flex items-center justify-center gap-2 pt-1">
+            {desktopStatus && (
+              <button
+                type="button"
+                onClick={() => setShowDesktopModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#334155] cursor-pointer"
+              >
+                <Server className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span>Server / Mode</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-3 py-1.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#475569] cursor-pointer"
+            >
+              Switch User / Logout
+            </button>
+          </div>
+        </div>
+
+        {showDesktopModal && desktopStatus && (
+          <DesktopConnectionModal
+            status={desktopStatus}
+            isAuthenticated
+            currentUsername={user?.username}
+            tenantSlug={user?.tenantSlug}
+            onStatusChanged={(next) => {
+              setDesktopStatus(next);
+              if (next.serverUrl) {
+                storageAdapter.setItem(STORAGE_KEYS.API_BASE_URL, next.serverUrl);
+              }
+            }}
+            onClose={() => setShowDesktopModal(false)}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
       <TopBar
@@ -253,6 +531,8 @@ export const App: React.FC = () => {
         shiftStatus={shiftStatus}
         onOpenShiftModal={() => setShowShiftModal(true)}
         desktopStatus={desktopStatus}
+        serverReconnecting={serverReconnecting}
+        realtimeConnected={realtimeConnected}
         onOpenDesktopSettings={() => setShowDesktopModal(true)}
         onOpenProfileSecurity={() => setShowProfileModal(true)}
         onLogout={handleLogout}

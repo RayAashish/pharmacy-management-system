@@ -110,4 +110,9 @@ public class AuthController {
     public AuthenticatedUser me() {
         return SecurityUtils.currentUser();
     }
+
+    @PostMapping("/refresh")
+    public TenantDtos.LoginResponse refresh() {
+        return authService.refreshCurrentSession();
+    }
 }

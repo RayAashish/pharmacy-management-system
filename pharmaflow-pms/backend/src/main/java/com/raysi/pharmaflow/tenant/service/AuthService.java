@@ -154,6 +154,38 @@ public class AuthService {
     }
 
     @Transactional
+    public TenantDtos.LoginResponse refreshCurrentSession() {
+        AuthenticatedUser principal = SecurityUtils.currentUser();
+        Tenant tenant = tenantRepository.findById(principal.tenantId())
+                .orElseThrow(() -> new BadCredentialsException("Tenant workspace not found"));
+        if (!"ACTIVE".equalsIgnoreCase(tenant.getStatus())) {
+            throw new BusinessRuleException("TENANT_SUSPENDED", "This pharmacy subscription is suspended.");
+        }
+        UserAccount user = userAccountRepository.findByIdAndTenantId(principal.id(), tenant.getId())
+                .orElseThrow(() -> new BadCredentialsException("User session no longer active"));
+        if (!user.isActive()) {
+            throw new BusinessRuleException("ACCOUNT_DISABLED", "User account is deactivated");
+        }
+
+        String terminalCode;
+        if (user.getRole() == UserRole.SUPER_ADMIN) {
+            terminalCode = "Platform-Console";
+        } else {
+            String requestedCode = principal.terminalCode() != null && !principal.terminalCode().isBlank()
+                    ? principal.terminalCode().trim()
+                    : "Counter-1";
+            Terminal terminal = terminalRepository.findByTenantIdAndCodeIgnoreCase(tenant.getId(), requestedCode)
+                    .filter(Terminal::isActive)
+                    .or(() -> terminalRepository.findByTenantIdAndActiveTrueOrderByIdAsc(tenant.getId()).stream().findFirst())
+                    .orElseThrow(() -> new BusinessRuleException("INVALID_TERMINAL", "Active terminal not found: " + requestedCode));
+            terminal.setLastSeenAt(Instant.now());
+            terminalRepository.save(terminal);
+            terminalCode = terminal.getCode();
+        }
+        return issueLoginResponse(user, tenant, terminalCode);
+    }
+
+    @Transactional
     public TenantDtos.LoginResponse registerPharmacy(TenantDtos.RegisterPharmacyRequest request) {
         String email = request.email().trim().toLowerCase(Locale.ROOT);
         if (tenantRepository.existsByEmailIgnoreCase(email) || userAccountRepository.existsByEmailIgnoreCase(email)) {

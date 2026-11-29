@@ -7,6 +7,7 @@ import com.raysi.pharmaflow.backup.port.CloudBackupPort;
 import com.raysi.pharmaflow.backup.port.CloudBackupPort.CloudProvider;
 import com.raysi.pharmaflow.backup.repository.BackupHistoryRepository;
 import com.raysi.pharmaflow.common.event.AuditLogEvent;
+import com.raysi.pharmaflow.common.event.BackupCompletedEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
@@ -246,6 +247,8 @@ public class BackupServiceImpl implements BackupService {
             Long backupId = Objects.requireNonNull(saved.getId());
             fanOutCloudUploadsAsync(backupId, tenantId, objectKey, encryptedBytes, r2Ready, b2Ready, s3Ready);
         }
+
+        eventPublisher.publishEvent(new BackupCompletedEvent(tenantId, filename, saved.getStatus()));
 
         return toDto(saved);
     }

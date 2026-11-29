@@ -570,6 +570,18 @@ class EnterpriseFeaturesIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.logoUrl").value("/logo.svg"));
+
+        // 4. Sliding session refresh works seamlessly across restarts and SSE event stream connects cleanly
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(jsonPath("$.user.tenantSlug").value(slug))
+                .andExpect(jsonPath("$.storeSettings.logoUrl").value("/logo.svg"));
+
+        mockMvc.perform(get("/api/v1/events/stream")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
     }
 
     @Test

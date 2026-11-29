@@ -48,6 +48,8 @@ interface TopBarProps {
   shiftStatus: ActiveShiftStatusDto | null;
   onOpenShiftModal: () => void;
   desktopStatus?: DesktopRuntimeStatus | null;
+  serverReconnecting?: boolean;
+  realtimeConnected?: boolean;
   onOpenDesktopSettings?: () => void;
   onOpenProfileSecurity?: () => void;
   onLogout: () => void;
@@ -66,6 +68,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   shiftStatus,
   onOpenShiftModal,
   desktopStatus,
+  serverReconnecting = false,
+  realtimeConnected = false,
   onOpenDesktopSettings,
   onOpenProfileSecurity,
   onLogout,
@@ -162,14 +166,22 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Right: Health, Shift, Terminal, User */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {serverReconnecting && (
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] text-[11px] font-medium whitespace-nowrap animate-pulse">
+              <Activity className="w-3 h-3" />
+              <span>Reconnecting...</span>
+            </div>
+          )}
+
           {/* Live Health Dot */}
           <div
-            title={healthLabel}
+            title={`${healthLabel}${realtimeConnected ? ' · Real-Time Sync Active' : ''}`}
             className="hidden 2xl:inline-flex items-center gap-1.5 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] text-[#475569] whitespace-nowrap"
           >
             <span className={`w-2 h-2 rounded-full ${healthDotColor}`} />
             <Activity className="w-3 h-3 text-[#64748B]" />
             <span>{healthLabel}</span>
+            {realtimeConnected && <span className="text-[#047857] font-semibold">· Live</span>}
           </div>
 
           {/* Protected Native Desktop Host / LAN Client Switcher Pill */}

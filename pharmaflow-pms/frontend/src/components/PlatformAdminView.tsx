@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
+import { subscribeRealtime } from '../services/realtimeSync';
 import {
   PlatformControlOverviewDto,
   PlatformTenantDetailDto,
@@ -74,46 +75,71 @@ export const PlatformAdminView: React.FC = () => {
   const [suspendReason, setSuspendReason] = useState('');
   const [updatingStatus, setUpdatingStatus] = useState(false);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
+  const loadOverview = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const data = await pharmaApi.getPlatformOverview();
       setOverview(data);
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load SaaS Control Plane metrics',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load SaaS Control Plane metrics',
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
-  const loadTenantDetail = useCallback(async (tenantId: string) => {
+  const loadTenantDetail = useCallback(async (tenantId: string, opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
     setSelectedTenantId(tenantId);
-    setLoadingDetail(true);
+    if (!silent) {
+      setLoadingDetail(true);
+    }
     try {
       const d = await pharmaApi.getPlatformTenantDetails(tenantId);
       setDetail(d);
-      setCtrlTier(d.summary.subscriptionTier);
-      setCtrlTrialDate(toDateInputValue(d.summary.trialEndsAt));
-      setCtrlMaxTerminals(d.summary.maxTerminals);
-      setCtrlMaxStaffSeats(d.summary.maxStaffSeats);
-      setCtrlAiEnabled(d.summary.aiScannerEnabled);
-      setCtrlMultiCloudEnabled(d.summary.multiCloudBackupEnabled);
+      if (!silent) {
+        setCtrlTier(d.summary.subscriptionTier);
+        setCtrlTrialDate(toDateInputValue(d.summary.trialEndsAt));
+        setCtrlMaxTerminals(d.summary.maxTerminals);
+        setCtrlMaxStaffSeats(d.summary.maxStaffSeats);
+        setCtrlAiEnabled(d.summary.aiScannerEnabled);
+        setCtrlMultiCloudEnabled(d.summary.multiCloudBackupEnabled);
+      }
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to inspect tenant workspace',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to inspect tenant workspace',
+        });
+      }
     } finally {
-      setLoadingDetail(false);
+      if (!silent) {
+        setLoadingDetail(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    return subscribeRealtime(['PLATFORM', 'RECONNECTED'], () => {
+      void loadOverview({ silent: true });
+      if (selectedTenantId) {
+        void loadTenantDetail(selectedTenantId, { silent: true });
+      }
+    });
+  }, [loadOverview, loadTenantDetail, selectedTenantId]);
 
   const filteredTenants = useMemo(() => {
     const tenants = overview?.tenants ?? [];

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Printer, RotateCcw, Save, Sparkles, Trash2, Truck, UserPlus, X } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
+import { subscribeRealtime } from '../services/realtimeSync';
 import {
   InventoryItemSummaryDto,
   MedicineItemDto,
@@ -96,7 +97,8 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
     try {
       const [supList, medList, invList, qList, stockList, srList] = await Promise.all([
         pharmaApi.listSuppliers(),
@@ -119,15 +121,20 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         setPrnSupplierId(supList[0].id);
       }
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load purchase data',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load purchase data',
+        });
+      }
     }
   }, [supplierId, prnSupplierId]);
 
   useEffect(() => {
     void loadData();
+    return subscribeRealtime(['PURCHASES', 'INVENTORY', 'POS', 'RECONNECTED'], () => {
+      void loadData({ silent: true });
+    });
   }, [loadData]);
 
   const catalogMap = useMemo(() => {

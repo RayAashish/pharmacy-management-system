@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
+import { subscribeRealtime } from '../services/realtimeSync';
 import {
   AdjustmentType,
   DosageForm,
@@ -71,23 +72,33 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
     active: true,
   });
 
-  const loadInventory = useCallback(async () => {
-    setLoading(true);
+  const loadInventory = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const list = await pharmaApi.listInventory(q.trim(), filter, dosageForm);
       setItems(list);
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load inventory',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load inventory',
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [q, filter, dosageForm]);
 
   useEffect(() => {
     void loadInventory();
+    return subscribeRealtime(['INVENTORY', 'POS', 'PURCHASES', 'SALES', 'RECONNECTED'], () => {
+      void loadInventory({ silent: true });
+    });
   }, [loadInventory]);
 
   const toggleExpand = (itemId: number) => {

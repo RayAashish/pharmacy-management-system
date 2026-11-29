@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
+import { subscribeRealtime } from '../services/realtimeSync';
 import {
   AuditActionType,
   AuditLogDto,
@@ -76,31 +77,35 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
   const [auditLogs, setAuditLogs] = useState<AuditLogDto[]>([]);
   const [expandedAuditId, setExpandedAuditId] = useState<number | null>(null);
 
-  const loadBills = useCallback(async () => {
+  const loadBills = useCallback(async (silent = false) => {
     try {
       const list = await pharmaApi.searchBills(billStatus, billSearch.trim());
       setBills(list);
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load sales history',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load sales history',
+        });
+      }
     }
   }, [billStatus, billSearch]);
 
-  const loadReturns = useCallback(async () => {
+  const loadReturns = useCallback(async (silent = false) => {
     try {
       const list = await pharmaApi.listSalesReturns(returnSearch.trim());
       setReturns(list);
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load sales returns',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load sales returns',
+        });
+      }
     }
   }, [returnSearch]);
 
-  const loadControlled = useCallback(async () => {
+  const loadControlled = useCallback(async (silent = false) => {
     try {
       const list = await pharmaApi.searchControlledRegister(
         ctrlSearch.trim(),
@@ -109,31 +114,41 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
       );
       setCtrlEntries(list);
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load controlled register',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load controlled register',
+        });
+      }
     }
   }, [ctrlSearch, ctrlSchedule, ctrlStatus]);
 
-  const loadAudit = useCallback(async () => {
+  const loadAudit = useCallback(async (silent = false) => {
     if (!canSupervise) return;
     try {
       const list = await pharmaApi.listAuditLogs(auditType, auditSearch.trim());
       setAuditLogs(list);
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load audit logs',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load audit logs',
+        });
+      }
     }
   }, [canSupervise, auditType, auditSearch]);
 
   useEffect(() => {
-    if (tab === 'invoices') void loadBills();
-    else if (tab === 'returns') void loadReturns();
-    else if (tab === 'controlled') void loadControlled();
-    else void loadAudit();
+    const run = (silent: boolean) => {
+      if (tab === 'invoices') void loadBills(silent);
+      else if (tab === 'returns') void loadReturns(silent);
+      else if (tab === 'controlled') void loadControlled(silent);
+      else void loadAudit(silent);
+    };
+    run(false);
+    return subscribeRealtime(['SALES', 'POS', 'CUSTOMERS', 'BACKUPS', 'SETTINGS', 'RECONNECTED'], () => {
+      run(true);
+    });
   }, [tab, loadBills, loadReturns, loadControlled, loadAudit]);
 
   const handleVoidSubmit = async (e: React.FormEvent) => {

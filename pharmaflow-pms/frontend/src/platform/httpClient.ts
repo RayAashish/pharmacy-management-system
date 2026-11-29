@@ -29,6 +29,7 @@ export class HttpApiClient implements ApiClient {
   private readonly urlResolver: NetworkBaseUrlResolver;
   private readonly storage: StorageAdapter;
   private readonly fileExport: FileExportAdapter;
+  private unauthorizedHandler?: () => void;
 
   constructor(
     urlResolver: NetworkBaseUrlResolver,
@@ -38,6 +39,24 @@ export class HttpApiClient implements ApiClient {
     this.urlResolver = urlResolver;
     this.storage = storage;
     this.fileExport = fileExport;
+  }
+
+  setUnauthorizedHandler(handler?: () => void): void {
+    this.unauthorizedHandler = handler;
+  }
+
+  private notifyIfSessionExpired(path: string, status: number): void {
+    if (status !== 401 || !this.unauthorizedHandler) {
+      return;
+    }
+    const isAuthChallengeEndpoint =
+      path.startsWith('/api/v1/auth/login') ||
+      path.startsWith('/api/v1/auth/verify-credentials') ||
+      path.startsWith('/api/v1/auth/change-my-credentials') ||
+      path.startsWith('/api/v1/auth/forgot-password');
+    if (!isAuthChallengeEndpoint && this.storage.getItem(STORAGE_KEYS.AUTH_TOKEN)) {
+      this.unauthorizedHandler();
+    }
   }
 
   private buildHeaders(includeJsonContentType: boolean): HeadersInit {
@@ -86,6 +105,7 @@ export class HttpApiClient implements ApiClient {
     }
 
     if (!response.ok) {
+      this.notifyIfSessionExpired(path, response.status);
       const errObj = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as {
         code?: string;
         message?: string;
@@ -139,6 +159,7 @@ export class HttpApiClient implements ApiClient {
       }
     }
     if (!response.ok) {
+      this.notifyIfSessionExpired(path, response.status);
       const errObj = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as {
         code?: string;
         message?: string;
@@ -173,6 +194,7 @@ export class HttpApiClient implements ApiClient {
       headers: this.buildHeaders(false),
     });
     if (!response.ok) {
+      this.notifyIfSessionExpired(path, response.status);
       throw new ApiError(response.status, 'DOWNLOAD_FAILED', `Download failed (${response.status})`);
     }
     const blob = await response.blob();
@@ -180,5 +202,17 @@ export class HttpApiClient implements ApiClient {
     const match = disposition.match(/filename="?([^"]+)"?/i);
     const filename = match?.[1] ?? fallbackFilename;
     await this.fileExport.saveBlob(blob, filename);
+  }
+
+  openAuthenticatedStream(path: string, signal: AbortSignal): Promise<Response> {
+    const base = this.urlResolver.resolveBaseUrl();
+    return fetch(`${base}${path}`, {
+      method: 'GET',
+      headers: {
+        ...this.buildHeaders(false),
+        Accept: 'text/event-stream',
+      },
+      signal,
+    });
   }
 }

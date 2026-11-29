@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
+import { subscribeRealtime } from '../services/realtimeSync';
 import {
   CustomerDto,
   CustomerLedgerDto,
@@ -62,8 +63,11 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [previewReturn, setPreviewReturn] = useState<SalesReturnDto | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
 
-  const loadCustomers = useCallback(async () => {
-    setLoading(true);
+  const loadCustomers = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const list = await pharmaApi.listCustomers(query.trim(), sortBy, sortDir, khataFilter);
       setCustomers(list);
@@ -71,12 +75,16 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
         setSelectedId(list[0].id);
       }
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load customer ledger',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load customer ledger',
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [query, sortBy, sortDir, khataFilter, selectedId]);
 
@@ -85,21 +93,35 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     [customers]
   );
 
-  const loadLedger = useCallback(async (id: number) => {
+  const loadLedger = useCallback(async (id: number, silent = false) => {
     try {
       const data = await pharmaApi.getCustomerLedger(id);
       setLedger(data);
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to load customer ledger details',
-      });
+      if (!silent) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load customer ledger details',
+        });
+      }
     }
   }, []);
+
+  const selectedIdRef = useRef<number | null>(selectedId);
+  selectedIdRef.current = selectedId;
 
   useEffect(() => {
     void loadCustomers();
   }, [loadCustomers]);
+
+  useEffect(() => {
+    return subscribeRealtime(['CUSTOMERS', 'POS', 'SALES', 'RECONNECTED'], () => {
+      void loadCustomers({ silent: true });
+      if (selectedIdRef.current != null) {
+        void loadLedger(selectedIdRef.current, true);
+      }
+    });
+  }, [loadCustomers, loadLedger]);
 
   useEffect(() => {
     if (selectedId != null) {
