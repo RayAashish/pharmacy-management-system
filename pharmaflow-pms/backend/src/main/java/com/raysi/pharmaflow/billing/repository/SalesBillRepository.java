@@ -27,6 +27,12 @@ public interface SalesBillRepository extends JpaRepository<SalesBill, Long> {
 
     Optional<SalesBill> findByIdAndTenantId(Long id, UUID tenantId);
 
+    Optional<SalesBill> findByTenantIdAndClientMutationId(UUID tenantId, String clientMutationId);
+
+    boolean existsByTenantIdAndInvoiceNumber(UUID tenantId, String invoiceNumber);
+
+    List<SalesBill> findByTenantIdAndStatusOrderByFinalizedAtAscIdAsc(UUID tenantId, BillStatus status);
+
     List<SalesBill> findByTenantIdAndStatusOrderByCreatedAtDesc(UUID tenantId, BillStatus status);
 
     List<SalesBill> findByTenantIdAndCustomerIdAndStatusOrderByFinalizedAtDesc(

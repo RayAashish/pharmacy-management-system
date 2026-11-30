@@ -928,6 +928,70 @@ fn html_receipt_to_plain_text(html: &str) -> String {
         .join("\n")
 }
 
+fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("External URL cannot be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("External URL contains invalid control characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("whatsapp://"))
+    {
+        return Err("Only http://, https://, or whatsapp:// URLs are permitted".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let clean_url = validate_external_url(&url)?;
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&clean_url)
+            .spawn()
+            .map_err(|e| format!("Failed opening external URL on macOS: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", &clean_url])
+            .spawn()
+            .map_err(|e| format!("Failed opening external URL on Windows: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        Command::new("xdg-open")
+            .arg(&clean_url)
+            .spawn()
+            .map_err(|e| format!("Failed opening external URL: {e}"))?;
+        return Ok(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn validates_whatsapp_and_web_urls() {
+        assert_eq!(
+            validate_external_url(" https://wa.me/9779841552211?text=Hello ").unwrap(),
+            "https://wa.me/9779841552211?text=Hello"
+        );
+        assert!(validate_external_url("whatsapp://send?phone=9779841552211").is_ok());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("").is_err());
+    }
+}
+
 #[tauri::command]
 fn macos_print_receipt(
     state: State<'_, SupervisorHandle>,
@@ -1182,7 +1246,8 @@ pub fn run() {
             set_default_printer,
             print_raw_escpos,
             macos_print_receipt,
-            macos_save_export_file
+            macos_save_export_file,
+            open_external_url
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build PharmaFlow Tauri application");

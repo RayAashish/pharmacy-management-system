@@ -490,10 +490,14 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
       });
       setFeedback({
         kind: 'success',
-        text: `Bill parked (${held.holdLabel ?? `#${held.id}`}). Counter ready for next customer.`,
+        text: held.offlineQueued
+          ? `Held bill "${held.holdLabel ?? 'Queued'}" saved offline — will sync automatically when connection returns.`
+          : `Bill parked (${held.holdLabel ?? `#${held.id}`}). Counter ready for next customer.`,
       });
       resetCart();
-      await loadPosData();
+      if (!held.offlineQueued) {
+        await loadPosData();
+      }
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -580,11 +584,15 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
       setPreviewBill(finalized);
       setFeedback({
         kind: 'success',
-        text: `Invoice ${finalized.invoiceNumber} finalized (${formatMoney(finalized.grandTotal, currency)}).`,
+        text: finalized.offlineQueued
+          ? `Sale ${finalized.invoiceNumber} (${formatMoney(finalized.grandTotal, currency)}) queued in offline outbox — will sync automatically.`
+          : `Invoice ${finalized.invoiceNumber} finalized (${formatMoney(finalized.grandTotal, currency)}).`,
       });
       resetCart();
-      await loadPosData();
-      onSaleCompleted?.();
+      if (!finalized.offlineQueued) {
+        await loadPosData();
+        onSaleCompleted?.();
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         void loadPosData({ silent: true });

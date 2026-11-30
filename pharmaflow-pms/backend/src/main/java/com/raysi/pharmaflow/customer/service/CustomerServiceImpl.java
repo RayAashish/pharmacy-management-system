@@ -56,9 +56,8 @@ public class CustomerServiceImpl implements CustomerService {
     private static final BigDecimal DEFAULT_LIMIT = new BigDecimal("5000.00");
     private static final BigDecimal NEAR_LIMIT_THRESHOLD = new BigDecimal("0.80");
     private static final Set<String> REPAYMENT_MODES = Set.of("CASH", "QR_DIGITAL", "CARD");
-    private static final Set<String> VALID_COUNTRY_CODES = Set.of("+977", "+91");
     private static final Set<String> VALID_ID_DOC_TYPES = Set.of(
-            "CITIZENSHIP", "NATIONAL_ID_CARD", "VOTER_ID", "DRIVING_LICENSE", "PASSPORT"
+            "CITIZENSHIP", "NATIONAL_ID_CARD", "AADHAAR", "PAN_CARD", "VOTER_ID", "DRIVING_LICENSE", "PASSPORT"
     );
     private static final long SOFT_DELETE_RETENTION_DAYS = 90L;
 
@@ -1019,18 +1018,28 @@ public class CustomerServiceImpl implements CustomerService {
 
     private static String normalizeCountryCode(@Nullable String rawCode, @Nullable String rawPhone) {
         if (rawCode != null && !rawCode.isBlank()) {
-            String trimmed = rawCode.trim();
-            if ("+91".equals(trimmed) || "91".equals(trimmed)) return "+91";
-            if ("+977".equals(trimmed) || "977".equals(trimmed)) return "+977";
-            throw new BusinessRuleException(
-                    HttpStatus.BAD_REQUEST,
-                    "INVALID_COUNTRY_CODE",
-                    "Country code must be +977 (Nepal) or +91 (India)."
-            );
+            String trimmed = rawCode.trim().replaceAll("\\s+", "");
+            if (trimmed.startsWith("00")) {
+                trimmed = "+" + trimmed.substring(2);
+            } else if (!trimmed.startsWith("+")) {
+                trimmed = "+" + trimmed;
+            }
+            if (!trimmed.matches("^\\+[1-9][0-9]{0,3}$")) {
+                throw new BusinessRuleException(
+                        HttpStatus.BAD_REQUEST,
+                        "INVALID_COUNTRY_CODE",
+                        "Country code must be + followed by 1 to 4 digits (e.g. +977, +91, +1, +81)."
+                );
+            }
+            return trimmed;
         }
         if (rawPhone != null) {
             String p = rawPhone.trim();
-            if (p.startsWith("+91")) return "+91";
+            if (p.startsWith("+")) {
+                for (String known : new String[]{"+977", "+971", "+91", "+44", "+81", "+61", "+49", "+1"}) {
+                    if (p.startsWith(known)) return known;
+                }
+            }
         }
         return "+977";
     }
@@ -1059,18 +1068,15 @@ public class CustomerServiceImpl implements CustomerService {
         if (rawDocType == null || rawDocType.isBlank()) {
             return null;
         }
-        String upper = rawDocType.trim().toUpperCase(Locale.ROOT);
-        if ("NONE".equals(upper)) {
+        String sanitized = rawDocType.replaceAll("[\\p{Cntrl}]", "").trim();
+        if (sanitized.isEmpty() || "NONE".equalsIgnoreCase(sanitized)) {
             return null;
         }
-        if (!VALID_ID_DOC_TYPES.contains(upper)) {
-            throw new BusinessRuleException(
-                    HttpStatus.BAD_REQUEST,
-                    "INVALID_KYC_DOCUMENT_TYPE",
-                    "Unsupported ID document type: " + upper
-            );
+        String upper = sanitized.toUpperCase(Locale.ROOT);
+        if (VALID_ID_DOC_TYPES.contains(upper)) {
+            return upper;
         }
-        return upper;
+        return sanitized.length() > 80 ? sanitized.substring(0, 80) : sanitized;
     }
 
     private CustomerDtos.CustomerDto toDto(Customer c, @Nullable Instant lastTransactionAt) {

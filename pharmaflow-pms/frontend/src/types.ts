@@ -415,6 +415,7 @@ export interface BillPaymentDto {
 }
 
 export interface SalesBillDto {
+  offlineQueued?: boolean;
   id: number;
   invoiceNumber: string | null;
   status: BillStatus;
@@ -552,6 +553,7 @@ export interface HealthResponse {
 }
 
 export interface CustomerDto {
+  offlineQueued?: boolean;
   id: number;
   name: string;
   phone: string;
@@ -653,6 +655,7 @@ export interface RefillChannelDto {
 }
 
 export interface CustomerCreditPaymentDto {
+  offlineQueued?: boolean;
   id: number;
   customerId: number;
   customerName: string;
@@ -1079,4 +1082,42 @@ export interface InsightsOverviewDto {
   rateHikeAlerts: InsightsSupplierRateHike[];
   staffLeakage: InsightsStaffLeakageRow[];
   refillsDueCount: number;
+}
+
+export interface ReplayItemResult {
+  clientMutationId: string;
+  operationType: string;
+  status: 'SYNCED' | 'DUPLICATE_SKIPPED' | 'FAILED';
+  entityId: string | null;
+  message: string | null;
+}
+
+export interface ReplayBatchResponse {
+  totalSubmitted: number;
+  syncedCount: number;
+  duplicateCount: number;
+  failedCount: number;
+  results: ReplayItemResult[];
+}
+
+export interface WorkspaceSnapshotDto {
+  tenantId: string;
+  tenantSlug: string;
+  storeName: string;
+  exportedAt: string;
+  medicines: unknown[];
+  customers: unknown[];
+  repayments: unknown[];
+  invoices: unknown[];
+}
+
+export interface PeerReconcileResponse {
+  targetStoreName: string;
+  customersAdded: number;
+  customersMerged: number;
+  medicinesAdded: number;
+  invoicesImported: number;
+  repaymentsImported: number;
+  duplicatesSkipped: number;
+  latestSnapshot: WorkspaceSnapshotDto;
 }

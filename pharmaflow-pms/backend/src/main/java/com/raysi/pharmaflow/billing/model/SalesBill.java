@@ -111,6 +111,9 @@ public class SalesBill {
     @Column(name = "finalized_at")
     private @Nullable Instant finalizedAt;
 
+    @Column(name = "client_mutation_id", length = 120)
+    private @Nullable String clientMutationId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -198,4 +201,6 @@ public class SalesBill {
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
     public List<SalesBillItem> getItems() { return items; }
     public List<BillPayment> getPayments() { return payments; }
+    public @Nullable String getClientMutationId() { return clientMutationId; }
+    public void setClientMutationId(@Nullable String clientMutationId) { this.clientMutationId = clientMutationId; }
 }

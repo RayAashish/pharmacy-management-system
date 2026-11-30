@@ -31,14 +31,17 @@ public class Customer {
     @Column(name = "phone", nullable = false, length = 40)
     private String phone = "";
 
-    @Column(name = "phone_country_code", nullable = false, length = 10)
+    @Column(name = "phone_country_code", nullable = false, length = 16)
     private String phoneCountryCode = "+977";
 
-    @Column(name = "id_document_type", length = 40)
+    @Column(name = "id_document_type", length = 80)
     private @Nullable String idDocumentType;
 
-    @Column(name = "id_document_number", length = 80)
+    @Column(name = "id_document_number", length = 100)
     private @Nullable String idDocumentNumber;
+
+    @Column(name = "client_mutation_id", length = 120)
+    private @Nullable String clientMutationId;
 
     @Column(name = "address", nullable = false, length = 300)
     private String address = "";
@@ -110,4 +113,6 @@ public class Customer {
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
+    public @Nullable String getClientMutationId() { return clientMutationId; }
+    public void setClientMutationId(@Nullable String clientMutationId) { this.clientMutationId = clientMutationId; }
 }

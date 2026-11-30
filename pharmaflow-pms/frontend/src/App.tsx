@@ -15,7 +15,9 @@ import { DesktopConnectionModal } from './components/DesktopConnectionModal';
 import { ProfileSecurityModal } from './components/ProfileSecurityModal';
 import { StoreLogo } from './components/StoreLogo';
 import { ApiError, apiClient } from './platform/apiClient';
+import { platformRuntime } from './platform/runtime';
 import { STORAGE_KEYS, storageAdapter } from './platform/storage';
+import { subscribeOutboxCount } from './platform/offlineOutbox';
 import {
   DesktopRuntimeStatus,
   fetchDesktopRuntimeStatus,
@@ -23,11 +25,13 @@ import {
   listenNativeEvent,
 } from './platform/tauriBridge';
 import { pharmaApi } from './services/pharmaApi';
+import { drainOfflineOutbox, reconcileHostPeers } from './services/offlineSyncEngine';
 import {
   emitRealtimeTopics,
   subscribeRealtime,
 } from './services/realtimeSync';
 import { useTenantRealtimeSync } from './hooks/useTenantRealtimeSync';
+import { AppToastMessage, subscribeAppToast } from './utils/openExternalUrl';
 import {
   ActiveShiftStatusDto,
   BackupOverviewDto,
@@ -71,6 +75,8 @@ export const App: React.FC = () => {
   const [showDesktopModal, setShowDesktopModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [trayFeedback, setTrayFeedback] = useState<string | null>(null);
+  const [toastBanner, setToastBanner] = useState<AppToastMessage | null>(null);
+  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
 
   // Server connection & auto-recovery gates so restarted desktop/web apps wait cleanly
   // until backend + session refresh succeed instead of showing transient network errors.
@@ -79,6 +85,8 @@ export const App: React.FC = () => {
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const bootAttemptsRef = useRef(0);
   const wasDisconnectedRef = useRef(false);
+  const pendingOutboxCountRef = useRef(0);
+  pendingOutboxCountRef.current = pendingOutboxCount;
 
   const handleLogout = useCallback(() => {
     storageAdapter.removeItem(STORAGE_KEYS.AUTH_TOKEN);
@@ -105,6 +113,23 @@ export const App: React.FC = () => {
     });
     return () => apiClient.setUnauthorizedHandler(undefined);
   }, [handleLogout]);
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const unsubToast = subscribeAppToast((toast) => {
+      setToastBanner(toast);
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => setToastBanner(null), 5000);
+    });
+    const unsubCount = subscribeOutboxCount((count) => {
+      setPendingOutboxCount(count);
+    });
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      unsubToast();
+      unsubCount();
+    };
+  }, []);
 
   const applyLoginSession = useCallback((res: LoginResponse) => {
     storageAdapter.setItem(STORAGE_KEYS.AUTH_TOKEN, res.token);
@@ -174,6 +199,26 @@ export const App: React.FC = () => {
     }
   }, [applyLoginSession, handleLogout]);
 
+  const runDeferredReconcileAndOutboxDrain = useCallback(async () => {
+    const activeToken = storageAdapter.getItem(STORAGE_KEYS.AUTH_TOKEN);
+    if (!activeToken) return;
+    await drainOfflineOutbox({ includeAllTargets: true });
+
+    const pendingPeerUrl = storageAdapter.getItem(STORAGE_KEYS.PENDING_PEER_SYNC_URL);
+    if (pendingPeerUrl) {
+      storageAdapter.removeItem(STORAGE_KEYS.PENDING_PEER_SYNC_URL);
+      const currentBase = platformRuntime.networkResolver.resolveBaseUrl().replace(/\/+$/, '');
+      if (pendingPeerUrl.replace(/\/+$/, '') !== currentBase) {
+        await reconcileHostPeers({
+          sourceBaseUrl: pendingPeerUrl,
+          targetBaseUrl: currentBase,
+          sourceLabel: pendingPeerUrl,
+          bidirectional: true,
+        }).catch(() => null);
+      }
+    }
+  }, []);
+
   // Startup / Boot Readiness Gate: waits cleanly until local/LAN server is reachable & session refreshed
   useEffect(() => {
     if (!token) {
@@ -194,6 +239,7 @@ export const App: React.FC = () => {
         wasDisconnectedRef.current = false;
         setServerReconnecting(false);
         setServerBooting(false);
+        await runDeferredReconcileAndOutboxDrain();
         emitRealtimeTopics(
           [
             'RECONNECTED',
@@ -224,7 +270,7 @@ export const App: React.FC = () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [token, serverBooting, desktopStatus?.serverUrl, desktopStatus?.state, refreshSystemContext]);
+  }, [token, serverBooting, desktopStatus?.serverUrl, desktopStatus?.state, refreshSystemContext, runDeferredReconcileAndOutboxDrain]);
 
   // macOS Desktop runtime status + native tray event wiring
   useEffect(() => {
@@ -242,10 +288,11 @@ export const App: React.FC = () => {
         }
       }
       if (next.state === 'READY' && storageAdapter.getItem(STORAGE_KEYS.AUTH_TOKEN)) {
-        void refreshSystemContext().then((ok) => {
+        void refreshSystemContext().then(async (ok) => {
           if (ok && active) {
             setServerBooting(false);
             setServerReconnecting(false);
+            await runDeferredReconcileAndOutboxDrain();
             emitRealtimeTopics(
               ['RECONNECTED', 'POS', 'INVENTORY', 'PURCHASES', 'SALES', 'CUSTOMERS', 'SETTINGS', 'BACKUPS', 'SHIFTS', 'TERMINALS'],
               'DESKTOP_READY'
@@ -297,13 +344,13 @@ export const App: React.FC = () => {
     onConnectionChange: useCallback(
       (connected: boolean) => {
         setRealtimeConnected(connected);
-        if (connected && wasDisconnectedRef.current) {
+        if (connected && (wasDisconnectedRef.current || pendingOutboxCountRef.current > 0)) {
           wasDisconnectedRef.current = false;
           setServerReconnecting(false);
-          void refreshSystemContext();
+          void runDeferredReconcileAndOutboxDrain().then(() => refreshSystemContext());
         }
       },
-      [refreshSystemContext]
+      [refreshSystemContext, runDeferredReconcileAndOutboxDrain]
     ),
     onUnauthorized: handleLogout,
   });
@@ -355,9 +402,11 @@ export const App: React.FC = () => {
       try {
         const hlth = await pharmaApi.health();
         setHealth(hlth);
-        if (wasDisconnectedRef.current) {
+        const hadPendingOutbox = pendingOutboxCountRef.current > 0;
+        if (wasDisconnectedRef.current || hadPendingOutbox) {
           wasDisconnectedRef.current = false;
           setServerReconnecting(false);
+          await runDeferredReconcileAndOutboxDrain();
           const recovered = await refreshSystemContext();
           if (recovered) {
             emitRealtimeTopics(
@@ -388,7 +437,7 @@ export const App: React.FC = () => {
         );
       } finally {
         if (!cancelled) {
-          const nextDelay = wasDisconnectedRef.current ? 1500 : 15000;
+          const nextDelay = wasDisconnectedRef.current || pendingOutboxCountRef.current > 0 ? 2000 : 15000;
           timer = window.setTimeout(() => {
             void checkConnectivity();
           }, nextDelay);
@@ -398,23 +447,28 @@ export const App: React.FC = () => {
 
     timer = window.setTimeout(() => {
       void checkConnectivity();
-    }, 15000);
+    }, pendingOutboxCountRef.current > 0 ? 2000 : 15000);
 
     const handleResume = () => {
       if (document.visibilityState === 'visible') {
         void checkConnectivity();
       }
     };
+    const handleOnline = () => {
+      void checkConnectivity();
+    };
+    window.addEventListener('online', handleOnline);
     window.addEventListener('focus', handleResume);
     document.addEventListener('visibilitychange', handleResume);
 
     return () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('online', handleOnline);
       window.removeEventListener('focus', handleResume);
       document.removeEventListener('visibilitychange', handleResume);
     };
-  }, [token, serverBooting, terminalCode, user?.role, refreshSystemContext]);
+  }, [token, serverBooting, terminalCode, user?.role, refreshSystemContext, runDeferredReconcileAndOutboxDrain]);
 
   const handleLoggedIn = (res: LoginResponse) => {
     applyLoginSession(res);
@@ -537,6 +591,10 @@ export const App: React.FC = () => {
         desktopStatus={desktopStatus}
         serverReconnecting={serverReconnecting}
         realtimeConnected={realtimeConnected}
+        pendingOutboxCount={pendingOutboxCount}
+        onSyncNow={() => {
+          void runDeferredReconcileAndOutboxDrain().then(() => refreshSystemContext());
+        }}
         onOpenDesktopSettings={() => setShowDesktopModal(true)}
         onOpenProfileSecurity={() => setShowProfileModal(true)}
         onLogout={handleLogout}
@@ -557,6 +615,29 @@ export const App: React.FC = () => {
             className="underline font-semibold cursor-pointer"
           >
             Configure
+          </button>
+        </div>
+      )}
+
+      {toastBanner && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 max-w-md px-3.5 py-2.5 rounded-lg border shadow-md text-xs font-medium flex items-center gap-2 ${
+            toastBanner.kind === 'error'
+              ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+              : toastBanner.kind === 'warning'
+                ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                : toastBanner.kind === 'success'
+                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                  : 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E]'
+          }`}
+        >
+          <span>{toastBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setToastBanner(null)}
+            className="ml-1 text-[11px] font-bold opacity-75 hover:opacity-100 cursor-pointer"
+          >
+            ×
           </button>
         </div>
       )}

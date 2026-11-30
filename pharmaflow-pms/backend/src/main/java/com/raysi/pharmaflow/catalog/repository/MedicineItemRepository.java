@@ -19,6 +19,10 @@ public interface MedicineItemRepository extends JpaRepository<MedicineItem, Long
 
     boolean existsByTenantIdAndBarcodeIgnoreCase(UUID tenantId, String barcode);
 
+    Optional<MedicineItem> findByTenantIdAndSkuIgnoreCase(UUID tenantId, String sku);
+
+    List<MedicineItem> findByTenantIdOrderByIdAsc(UUID tenantId);
+
     Optional<MedicineItem> findByIdAndTenantId(Long id, UUID tenantId);
 
     Optional<MedicineItem> findByTenantIdAndBarcodeIgnoreCase(UUID tenantId, String barcode);

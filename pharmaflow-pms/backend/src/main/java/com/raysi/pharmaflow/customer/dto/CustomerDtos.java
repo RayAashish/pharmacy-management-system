@@ -64,9 +64,9 @@ public final class CustomerDtos {
             @Nullable @Size(max = 300) String address,
             @Nullable @DecimalMin("0.00") BigDecimal creditLimit,
             @Nullable @Size(max = 1000) String chronicNotes,
-            @Nullable @Size(max = 10) String phoneCountryCode,
-            @Nullable @Size(max = 40) String idDocumentType,
-            @Nullable @Size(max = 80) String idDocumentNumber
+            @Nullable @Size(max = 16) String phoneCountryCode,
+            @Nullable @Size(max = 80) String idDocumentType,
+            @Nullable @Size(max = 100) String idDocumentNumber
     ) {
         public UpsertCustomerRequest(
                 String name,

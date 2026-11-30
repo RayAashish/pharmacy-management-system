@@ -26,6 +26,7 @@ import {
 } from '../types';
 import { DistributorWhatsappModal, WhatsappOrderLine } from './DistributorWhatsappModal';
 import { formatMoney } from '../utils/formatters';
+import { openExternalUrl } from '../utils/openExternalUrl';
 
 interface InsightsViewProps {
   storeSettings: StoreSettingsDto;
@@ -141,7 +142,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
         messageText: msg,
       });
       if (result.whatsappUrl) {
-        window.open(result.whatsappUrl, '_blank', 'noopener,noreferrer');
+        void openExternalUrl(result.whatsappUrl, 'Opening WhatsApp...');
       }
       await loadInsights({ silent: true });
     } catch (err) {

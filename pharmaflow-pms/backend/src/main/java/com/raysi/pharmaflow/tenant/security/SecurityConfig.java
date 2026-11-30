@@ -67,7 +67,8 @@ public class SecurityConfig {
                                 "/api/v1/returns/**",
                                 "/api/v1/customers/**",
                                 "/api/v1/shifts/**",
-                                "/api/v1/compliance/**"
+                                "/api/v1/compliance/**",
+                                "/api/v1/sync/**"
                         ).hasAnyRole("ADMIN", "PHARMACIST", "CASHIER")
                         .anyRequest().authenticated()
                 )

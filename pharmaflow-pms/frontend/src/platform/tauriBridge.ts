@@ -116,3 +116,10 @@ export async function printRawEscPos(
   });
   return ok === true;
 }
+
+export async function openNativeExternalUrl(url: string): Promise<boolean> {
+  const bridge = getTauriBridge();
+  if (!bridge) return false;
+  await bridge.invoke<void>('open_external_url', { url });
+  return true;
+}

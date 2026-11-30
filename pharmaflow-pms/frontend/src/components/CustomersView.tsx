@@ -35,31 +35,35 @@ import {
 } from '../types';
 import { ReceiptPreviewModal } from './ReceiptPreviewModal';
 import { ReturnReceiptModal } from './ReturnReceiptModal';
+import { CustomerKycFormFields, CustomerKycFormState } from './CustomerKycFormFields';
+import {
+  formatDocTypeLabel,
+  isValidCountryDialCode,
+  splitCountryCodeForForm,
+  splitIdDocTypeForForm,
+} from '../utils/customerKyc';
+import { openExternalUrl } from '../utils/openExternalUrl';
 import { formatDualDate } from '../utils/dateCalendar';
 import { formatMoney, round2 } from '../utils/formatters';
+
+const DEFAULT_KYC_FORM: CustomerKycFormState = {
+  name: '',
+  countryCodePreset: '+977',
+  customCountryCode: '+81',
+  phone: '',
+  idDocTypePreset: 'NONE',
+  customIdDocName: '',
+  idDocumentNumber: '',
+  address: '',
+  creditLimit: '5000',
+  chronicNotes: '',
+};
 
 const formatCustomerPhone = (c: Pick<CustomerDto, 'phone' | 'phoneCountryCode'>): string => {
   const p = (c.phone ?? '').trim();
   if (!p) return 'No phone';
   if (p.startsWith('+')) return p;
   return `${c.phoneCountryCode || '+977'} ${p}`;
-};
-
-const formatDocTypeLabel = (docType?: string | null): string => {
-  switch (docType) {
-    case 'CITIZENSHIP':
-      return 'Citizenship';
-    case 'NATIONAL_ID_CARD':
-      return 'National ID (NID)';
-    case 'VOTER_ID':
-      return 'Voter ID';
-    case 'DRIVING_LICENSE':
-      return 'Driving License';
-    case 'PASSPORT':
-      return 'Passport';
-    default:
-      return '';
-  }
 };
 
 const buildDirectWhatsappUrl = (
@@ -111,29 +115,11 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [loading, setLoading] = useState(false);
 
   const [showNewModal, setShowNewModal] = useState(false);
-  const [form, setForm] = useState({
-    name: '',
-    phoneCountryCode: '+977',
-    phone: '',
-    idDocumentType: 'NONE',
-    idDocumentNumber: '',
-    address: '',
-    creditLimit: '5000',
-    chronicNotes: '',
-  });
+  const [form, setForm] = useState<CustomerKycFormState>({ ...DEFAULT_KYC_FORM });
 
   // Edit Customer Profile state
   const [editingCustomer, setEditingCustomer] = useState<CustomerDto | null>(null);
-  const [editForm, setEditForm] = useState({
-    name: '',
-    phoneCountryCode: '+977',
-    phone: '',
-    idDocumentType: 'NONE',
-    idDocumentNumber: '',
-    address: '',
-    creditLimit: '5000',
-    chronicNotes: '',
-  });
+  const [editForm, setEditForm] = useState<CustomerKycFormState>({ ...DEFAULT_KYC_FORM });
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Immutable Revision History Drawer/Modal state
@@ -248,13 +234,45 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     }
   }, [selectedId, khataFilter, loadLedger]);
 
+  const resolveFormSubmission = (src: CustomerKycFormState) => {
+    const resolvedCc =
+      src.countryCodePreset === 'CUSTOM' ? src.customCountryCode.trim() : src.countryCodePreset;
+    if (!isValidCountryDialCode(resolvedCc)) {
+      throw new Error('Enter a valid custom country dial code starting with + (e.g. +81, +61, +49).');
+    }
+    let resolvedDocType: string | null = null;
+    if (src.idDocTypePreset === 'CUSTOM') {
+      const customName = src.customIdDocName.trim();
+      if (!customName) {
+        throw new Error('Enter the Custom Document Name (e.g. "OCI Card", "Student ID").');
+      }
+      resolvedDocType = customName;
+    } else if (src.idDocTypePreset !== 'NONE') {
+      resolvedDocType = src.idDocTypePreset;
+    }
+    return {
+      name: src.name.trim(),
+      phoneCountryCode: resolvedCc,
+      phone: src.phone.trim(),
+      idDocumentType: resolvedDocType,
+      idDocumentNumber: resolvedDocType ? src.idDocumentNumber.trim() || null : null,
+      address: src.address.trim(),
+      creditLimit: Number.parseFloat(src.creditLimit) || 5000,
+      chronicNotes: src.chronicNotes.trim(),
+    };
+  };
+
   const openEditModal = (c: CustomerDto) => {
+    const ccSplit = splitCountryCodeForForm(c.phoneCountryCode);
+    const docSplit = splitIdDocTypeForForm(c.idDocumentType);
     setEditingCustomer(c);
     setEditForm({
       name: c.name,
-      phoneCountryCode: c.phoneCountryCode || '+977',
+      countryCodePreset: ccSplit.countryCodePreset,
+      customCountryCode: ccSplit.customCountryCode,
       phone: c.phone ?? '',
-      idDocumentType: c.idDocumentType || 'NONE',
+      idDocTypePreset: docSplit.idDocTypePreset,
+      customIdDocName: docSplit.customIdDocName,
       idDocumentNumber: c.idDocumentNumber ?? '',
       address: c.address ?? '',
       creditLimit: String(c.creditLimit ?? 5000),
@@ -267,17 +285,24 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     if (!editingCustomer) return;
     setSavingEdit(true);
     try {
-      const updated = await pharmaApi.updateCustomer(editingCustomer.id, {
-        name: editForm.name.trim(),
-        phoneCountryCode: editForm.phoneCountryCode,
-        phone: editForm.phone.trim(),
-        idDocumentType: editForm.idDocumentType === 'NONE' ? null : editForm.idDocumentType,
-        idDocumentNumber: editForm.idDocumentNumber.trim() || null,
-        address: editForm.address.trim(),
-        creditLimit: Number.parseFloat(editForm.creditLimit) || 5000,
-        chronicNotes: editForm.chronicNotes.trim(),
-      });
+      const payload = resolveFormSubmission(editForm);
+      const updated = await pharmaApi.updateCustomer(editingCustomer.id, payload);
       setEditingCustomer(null);
+      if (updated.offlineQueued) {
+        setCustomers((prev) =>
+          prev.map((c) => (c.id === editingCustomer.id ? { ...c, ...updated, id: c.id } : c))
+        );
+        setLedger((prev) =>
+          prev && prev.customer.id === editingCustomer.id
+            ? { ...prev, customer: { ...prev.customer, ...updated, id: prev.customer.id } }
+            : prev
+        );
+        setFeedback({
+          kind: 'success',
+          text: `Profile changes for "${updated.name}" saved offline — will sync automatically on reconnect.`,
+        });
+        return;
+      }
       setFeedback({
         kind: 'success',
         text: `Updated profile for "${updated.name}" (immutable revision snapshot recorded).`,
@@ -287,7 +312,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     } catch (err) {
       setFeedback({
         kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to update customer profile',
+        text: err instanceof ApiError || err instanceof Error ? err.message : 'Failed to update customer profile',
       });
     } finally {
       setSavingEdit(false);
@@ -431,7 +456,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
         messageText: customMsg,
       });
       if (res.whatsappUrl) {
-        window.open(res.whatsappUrl, '_blank', 'noopener,noreferrer');
+        void openExternalUrl(res.whatsappUrl, 'Opening WhatsApp...');
       }
       setRefillAlerts((prev) =>
         prev.map((row) =>
@@ -455,35 +480,26 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const created = await pharmaApi.createCustomer({
-        name: form.name.trim(),
-        phoneCountryCode: form.phoneCountryCode,
-        phone: form.phone.trim(),
-        idDocumentType: form.idDocumentType === 'NONE' ? null : form.idDocumentType,
-        idDocumentNumber: form.idDocumentNumber.trim() || null,
-        address: form.address.trim(),
-        creditLimit: Number.parseFloat(form.creditLimit) || 5000,
-        chronicNotes: form.chronicNotes.trim(),
-      });
+      const payload = resolveFormSubmission(form);
+      const created = await pharmaApi.createCustomer(payload);
       setShowNewModal(false);
-      setForm({
-        name: '',
-        phoneCountryCode: '+977',
-        phone: '',
-        idDocumentType: 'NONE',
-        idDocumentNumber: '',
-        address: '',
-        creditLimit: '5000',
-        chronicNotes: '',
-      });
+      setForm({ ...DEFAULT_KYC_FORM });
       setKhataFilter('ALL');
       setSelectedId(created.id);
+      if (created.offlineQueued) {
+        setCustomers((prev) => [created, ...prev]);
+        setFeedback({
+          kind: 'success',
+          text: `Customer "${created.name}" queued offline — will sync automatically when connection returns.`,
+        });
+        return;
+      }
       setFeedback({ kind: 'success', text: `Registered customer ${created.name}.` });
       await loadCustomers();
     } catch (err) {
       setFeedback({
         kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to create customer',
+        text: err instanceof ApiError || err instanceof Error ? err.message : 'Failed to create customer',
       });
     }
   };
@@ -497,7 +513,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       return;
     }
     try {
-      await pharmaApi.recordCustomerRepayment(ledger.customer.id, {
+      const payment = await pharmaApi.recordCustomerRepayment(ledger.customer.id, {
         amount: amt,
         paymentMode: repayMode,
         referenceNo: repayRef.trim(),
@@ -506,6 +522,25 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       setRepayAmount('');
       setRepayRef('');
       setRepayNotes('');
+      if (payment.offlineQueued) {
+        setLedger((prev) =>
+          prev
+            ? {
+                ...prev,
+                customer: {
+                  ...prev.customer,
+                  creditBalance: Math.max(0, round2(prev.customer.creditBalance - amt)),
+                },
+                repayments: [payment, ...prev.repayments],
+              }
+            : prev
+        );
+        setFeedback({
+          kind: 'success',
+          text: `${formatMoney(amt, currency)} Khata repayment for ${ledger.customer.name} queued offline — will auto-sync on reconnect.`,
+        });
+        return;
+      }
       setFeedback({
         kind: 'success',
         text: `Recorded ${formatMoney(amt, currency)} repayment for ${ledger.customer.name}.`,
@@ -1007,7 +1042,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                               : 'Add a customer phone number to enable WhatsApp'
                           }
                           onClick={() => {
-                            if (waUrl) window.open(waUrl, '_blank', 'noopener,noreferrer');
+                            if (waUrl) void openExternalUrl(waUrl, 'Opening WhatsApp...');
                           }}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
                         >
@@ -1328,102 +1363,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 <X className="w-4 h-4 text-[#64748B]" />
               </button>
             </div>
-            <form onSubmit={handleCreateCustomer} className="space-y-2.5">
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
-                />
-              </div>
-              <div className="grid grid-cols-12 gap-2">
-                <div className="col-span-5">
-                  <label className="block font-medium text-[#334155] mb-1">Country Code</label>
-                  <select
-                    value={form.phoneCountryCode}
-                    onChange={(e) => setForm({ ...form, phoneCountryCode: e.target.value })}
-                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="+977">+977 🇳🇵 Nepal</option>
-                    <option value="+91">+91 🇮🇳 India</option>
-                  </select>
-                </div>
-                <div className="col-span-7">
-                  <label className="block font-medium text-[#334155] mb-1">Mobile / Phone</label>
-                  <input
-                    type="tel"
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    placeholder="9827653498"
-                    className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Credit Limit ({currency})</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={form.creditLimit}
-                    onChange={(e) => setForm({ ...form, creditLimit: e.target.value })}
-                    className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Address</label>
-                  <input
-                    type="text"
-                    value={form.address}
-                    onChange={(e) => setForm({ ...form, address: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">ID Document Type (KYC)</label>
-                  <select
-                    value={form.idDocumentType}
-                    onChange={(e) => setForm({ ...form, idDocumentType: e.target.value })}
-                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="NONE">None</option>
-                    <option value="CITIZENSHIP">Citizenship</option>
-                    <option value="NATIONAL_ID_CARD">National Identity Card (NID)</option>
-                    <option value="VOTER_ID">Voter ID</option>
-                    <option value="DRIVING_LICENSE">Driving License</option>
-                    <option value="PASSPORT">Passport</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">ID Document Number</label>
-                  <input
-                    type="text"
-                    disabled={form.idDocumentType === 'NONE'}
-                    value={form.idDocumentNumber}
-                    onChange={(e) => setForm({ ...form, idDocumentNumber: e.target.value })}
-                    placeholder={form.idDocumentType === 'NONE' ? 'Select ID type first' : 'e.g. 05-01-74-01234'}
-                    className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded disabled:bg-[#F8FAFC]"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">
-                  Chronic Care / Allergy Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={form.chronicNotes}
-                  onChange={(e) => setForm({ ...form, chronicNotes: e.target.value })}
-                  placeholder="Diabetes / Hypertension / Allergies..."
-                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
-                />
-              </div>
+            <form onSubmit={handleCreateCustomer} className="space-y-2.5 text-xs">
+              <CustomerKycFormFields value={form} onChange={setForm} currency={currency} />
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1468,99 +1409,12 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
               </button>
             </div>
             <form onSubmit={handleUpdateCustomer} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={editForm.name}
-                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
-                />
-              </div>
-              <div className="grid grid-cols-12 gap-2">
-                <div className="col-span-5">
-                  <label className="block font-medium text-[#334155] mb-1">Country Code</label>
-                  <select
-                    value={editForm.phoneCountryCode}
-                    onChange={(e) => setEditForm({ ...editForm, phoneCountryCode: e.target.value })}
-                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="+977">+977 🇳🇵 Nepal</option>
-                    <option value="+91">+91 🇮🇳 India</option>
-                  </select>
-                </div>
-                <div className="col-span-7">
-                  <label className="block font-medium text-[#334155] mb-1">Mobile / Phone</label>
-                  <input
-                    type="tel"
-                    value={editForm.phone}
-                    onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
-                    className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Credit Limit ({currency})</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={editForm.creditLimit}
-                    onChange={(e) => setEditForm({ ...editForm, creditLimit: e.target.value })}
-                    className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Address</label>
-                  <input
-                    type="text"
-                    value={editForm.address}
-                    onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">ID Document Type (KYC)</label>
-                  <select
-                    value={editForm.idDocumentType}
-                    onChange={(e) => setEditForm({ ...editForm, idDocumentType: e.target.value })}
-                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="NONE">None</option>
-                    <option value="CITIZENSHIP">Citizenship</option>
-                    <option value="NATIONAL_ID_CARD">National Identity Card (NID)</option>
-                    <option value="VOTER_ID">Voter ID</option>
-                    <option value="DRIVING_LICENSE">Driving License</option>
-                    <option value="PASSPORT">Passport</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">ID Document Number</label>
-                  <input
-                    type="text"
-                    disabled={editForm.idDocumentType === 'NONE'}
-                    value={editForm.idDocumentNumber}
-                    onChange={(e) => setEditForm({ ...editForm, idDocumentNumber: e.target.value })}
-                    placeholder={editForm.idDocumentType === 'NONE' ? 'Select ID type' : 'Document ID #'}
-                    className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded disabled:bg-[#F8FAFC]"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">
-                  Chronic Care / Allergy Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={editForm.chronicNotes}
-                  onChange={(e) => setEditForm({ ...editForm, chronicNotes: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
-                />
-              </div>
+              <CustomerKycFormFields
+                value={editForm}
+                onChange={setEditForm}
+                currency={currency}
+                phonePlaceholder=""
+              />
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"

@@ -55,6 +55,9 @@ public class CustomerCreditPayment {
     @Column(name = "terminal_display_name", nullable = false, length = 100)
     private String terminalDisplayName = "";
 
+    @Column(name = "client_mutation_id", length = 120)
+    private @Nullable String clientMutationId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -85,4 +88,6 @@ public class CustomerCreditPayment {
     public void setTerminalDisplayName(String terminalDisplayName) { this.terminalDisplayName = terminalDisplayName; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+    public @Nullable String getClientMutationId() { return clientMutationId; }
+    public void setClientMutationId(@Nullable String clientMutationId) { this.clientMutationId = clientMutationId; }
 }

@@ -16,6 +16,10 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
 
     Optional<Customer> findByIdAndTenantIdAndDeletedAtIsNull(Long id, UUID tenantId);
 
+    Optional<Customer> findByTenantIdAndClientMutationId(UUID tenantId, String clientMutationId);
+
+    List<Customer> findByTenantIdOrderByIdAsc(UUID tenantId);
+
     Optional<Customer> findByTenantIdAndPhoneAndDeletedAtIsNull(UUID tenantId, String phone);
 
     Optional<Customer> findByTenantIdAndPhoneCountryCodeAndPhoneAndDeletedAtIsNull(

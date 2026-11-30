@@ -820,6 +820,288 @@ class EnterpriseUpgradesV2IntegrationTest {
                 .andExpect(jsonPath("$.content[0].invoiceNumber").value(thirdInvoiceNumber));
     }
 
+    @Test
+    void customCountryCodesAndCustomKycDocumentTypesPersistence() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String sfx = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+
+        // 1. Custom Japanese dial code (+81) + Custom KYC ID Document Type ("OCI Card")
+        MvcResult jpRes = mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Kenji Takahashi %s",
+                                  "phone": "90123456%02d",
+                                  "phoneCountryCode": "+81",
+                                  "idDocumentType": "OCI Card",
+                                  "idDocumentNumber": "OCI-JP-9921"
+                                }
+                                """.formatted(sfx, Math.abs(sfx.hashCode()) % 100)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.phoneCountryCode").value("+81"))
+                .andExpect(jsonPath("$.idDocumentType").value("OCI Card"))
+                .andExpect(jsonPath("$.idDocumentNumber").value("OCI-JP-9921"))
+                .andReturn();
+        long custId = objectMapper.readTree(jpRes.getResponse().getContentAsString()).get("id").asLong();
+
+        // 2. Update to UAE (+971) & Indian AADHAAR KYC format cleanly
+        mockMvc.perform(put("/api/v1/customers/" + custId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Kenji Takahashi %s",
+                                  "phone": "50123456%02d",
+                                  "phoneCountryCode": "+971",
+                                  "idDocumentType": "AADHAAR",
+                                  "idDocumentNumber": "4829 1037 4920"
+                                }
+                                """.formatted(sfx, Math.abs(sfx.hashCode()) % 100)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneCountryCode").value("+971"))
+                .andExpect(jsonPath("$.idDocumentType").value("AADHAAR"))
+                .andExpect(jsonPath("$.idDocumentNumber").value("4829 1037 4920"));
+
+        // 3. Built-in PAN_CARD also works cleanly alongside invalid dial code rejection
+        mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Arjun Mehta %s",
+                                  "phone": "98111122%02d",
+                                  "phoneCountryCode": "+91",
+                                  "idDocumentType": "PAN_CARD",
+                                  "idDocumentNumber": "ABCDE1234F"
+                                }
+                                """.formatted(sfx, Math.abs(sfx.hashCode()) % 100)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.idDocumentType").value("PAN_CARD"));
+
+        mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "BadDial %s",
+                                  "phone": "9800001122",
+                                  "phoneCountryCode": "INVALID"
+                                }
+                                """.formatted(sfx)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_COUNTRY_CODE"));
+    }
+
+    @Test
+    void idempotentOfflineBatchReplayAndPeerReconciliation() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String sfx = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String offlinePhone = "55123" + String.format("%05d", Math.abs(sfx.hashCode()) % 100000);
+
+        long itemId = createTestMedicine(
+                adminToken,
+                "SYNC-" + sfx,
+                "SyncMed " + sfx,
+                false,
+                "[{\"saltName\":\"Azithromycin\",\"strength\":\"500mg\"}]",
+                null
+        );
+        long supplierId = createSupplier(adminToken, "Sync Sup " + sfx);
+        recordPurchase(adminToken, supplierId, "SYN-INV-" + sfx, itemId, "SYB-" + sfx,
+                LocalDate.now().plusMonths(12), 10, new BigDecimal("50.00"), new BigDecimal("100.00"));
+
+        String mutCust = "mut-cust-" + UUID.randomUUID();
+        String mutSale = "mut-sale-" + UUID.randomUUID();
+        String mutPay = "mut-pay-" + UUID.randomUUID();
+        long tempCustId = -9001L;
+
+        String replayPayload = """
+                {
+                  "terminalCode": "Counter-1",
+                  "items": [
+                    {
+                      "clientMutationId": "%s",
+                      "operationType": "CREATE_CUSTOMER",
+                      "tempCustomerId": %d,
+                      "createdAt": "2026-11-30T16:15:00Z",
+                      "payload": {
+                        "name": "Offline Sync Patient %s",
+                        "phone": "%s",
+                        "phoneCountryCode": "+971",
+                        "idDocumentType": "PASSPORT",
+                        "idDocumentNumber": "PA1167776",
+                        "creditLimit": 2000.00
+                      }
+                    },
+                    {
+                      "clientMutationId": "%s",
+                      "operationType": "FINALIZE_SALE",
+                      "createdAt": "2026-11-30T16:15:10Z",
+                      "payload": {
+                        "heldBillId": null,
+                        "customerId": %d,
+                        "customerName": "Offline Sync Patient %s",
+                        "customerPhone": "%s",
+                        "billDiscountPercent": 0,
+                        "notes": "Offline POS sale",
+                        "items": [
+                          {"itemId": %d, "requestedBatchId": null, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}
+                        ],
+                        "payments": [
+                          {"paymentMode": "CASH", "amount": 40.00, "referenceNo": ""}
+                        ]
+                      }
+                    },
+                    {
+                      "clientMutationId": "%s",
+                      "operationType": "RECORD_REPAYMENT",
+                      "targetId": %d,
+                      "createdAt": "2026-11-30T16:15:20Z",
+                      "payload": {
+                        "amount": 25.00,
+                        "paymentMode": "QR_DIGITAL",
+                        "referenceNo": "QR-OFF-1",
+                        "notes": "Partial settlement queued offline"
+                      }
+                    }
+                  ]
+                }
+                """.formatted(
+                mutCust, tempCustId, sfx, offlinePhone,
+                mutSale, tempCustId, sfx, offlinePhone, itemId,
+                mutPay, tempCustId
+        );
+
+        // 1. First replay executes FIFO batch cleanly: customer + sale ($100 - $40 cash = $60 due) - $25 repayment = $35 balance
+        MvcResult replayRes = mockMvc.perform(post("/api/v1/sync/replay-batch")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(replayPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalSubmitted").value(3))
+                .andExpect(jsonPath("$.syncedCount").value(3))
+                .andExpect(jsonPath("$.duplicateCount").value(0))
+                .andExpect(jsonPath("$.failedCount").value(0))
+                .andReturn();
+
+        JsonNode replayJson = objectMapper.readTree(replayRes.getResponse().getContentAsString());
+        long realCustomerId = Long.parseLong(replayJson.get("results").get(0).get("entityId").asString());
+
+        mockMvc.perform(get("/api/v1/customers/" + realCustomerId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneCountryCode").value("+971"))
+                .andExpect(jsonPath("$.creditBalance").value(35.0));
+
+        // 2. Replaying the exact same batch on reconnect skips all 3 idempotently without duplicating records or balance changes
+        mockMvc.perform(post("/api/v1/sync/replay-batch")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(replayPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.syncedCount").value(0))
+                .andExpect(jsonPath("$.duplicateCount").value(3))
+                .andExpect(jsonPath("$.failedCount").value(0));
+
+        mockMvc.perform(get("/api/v1/customers/" + realCustomerId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.creditBalance").value(35.0));
+
+        // 3. Peer reconciliation merges new peer customer + colliding invoice number without duplicate key collision
+        MvcResult snapRes = mockMvc.perform(get("/api/v1/sync/snapshot")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tenantSlug").value("kenish-medico"))
+                .andReturn();
+        JsonNode snapJson = objectMapper.readTree(snapRes.getResponse().getContentAsString());
+        String existingInvNo = snapJson.get("invoices").get(0).get("originInvoiceNumber").asString();
+
+        String peerReq = """
+                {
+                  "sourceLabel": "Host :18080 Peer",
+                  "snapshot": {
+                    "tenantId": "%s",
+                    "tenantSlug": "kenish-medico",
+                    "storeName": "Peer Counter Store",
+                    "exportedAt": "2026-11-30T16:16:00Z",
+                    "medicines": [],
+                    "customers": [
+                      {
+                        "syncKey": "PEER-CUST-%s",
+                        "name": "Peer Reconciled Patient %s",
+                        "phone": "907766%04d",
+                        "phoneCountryCode": "+81",
+                        "idDocumentType": "Embassy Card",
+                        "idDocumentNumber": "EMB-8812",
+                        "address": "Kathmandu",
+                        "creditLimit": 5000.00,
+                        "creditBalance": 0.00,
+                        "chronicNotes": "",
+                        "active": true,
+                        "deletedAt": null,
+                        "updatedAt": "2026-11-30T16:16:00Z"
+                      }
+                    ],
+                    "repayments": [],
+                    "invoices": [
+                      {
+                        "syncKey": "PEER-INV-%s",
+                        "originInvoiceNumber": "%s",
+                        "customerSyncKey": "PEER-CUST-%s",
+                        "customerPhone": "907766%04d",
+                        "customerName": "Peer Reconciled Patient %s",
+                        "terminalCode": "Counter-2",
+                        "terminalDisplayName": "Peer Desk",
+                        "cashierUsername": "admin",
+                        "subtotalAmount": 120.00,
+                        "lineDiscountTotal": 0.00,
+                        "billDiscountPercent": 0.00,
+                        "billDiscountAmount": 0.00,
+                        "taxableAmount": 120.00,
+                        "taxAmount": 0.00,
+                        "grandTotal": 120.00,
+                        "paidAmount": 120.00,
+                        "changeAmount": 0.00,
+                        "notes": "From Peer",
+                        "finalizedAt": "2026-11-30T16:16:00Z",
+                        "createdAt": "2026-11-30T16:16:00Z",
+                        "items": [],
+                        "payments": [
+                          {"paymentMode": "CASH", "amount": 120.00, "referenceNo": ""}
+                        ]
+                      }
+                    ]
+                  }
+                }
+                """.formatted(
+                snapJson.get("tenantId").asString(),
+                sfx, sfx, Math.abs(sfx.hashCode()) % 10000,
+                sfx, existingInvNo, sfx, Math.abs(sfx.hashCode()) % 10000, sfx
+        );
+
+        mockMvc.perform(post("/api/v1/sync/peer-reconcile")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(peerReq))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.customersAdded").value(1))
+                .andExpect(jsonPath("$.invoicesImported").value(1));
+
+        // Second identical peer-reconcile is completely idempotent
+        mockMvc.perform(post("/api/v1/sync/peer-reconcile")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(peerReq))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.customersAdded").value(0))
+                .andExpect(jsonPath("$.invoicesImported").value(0))
+                .andExpect(jsonPath("$.duplicatesSkipped").value(1));
+    }
+
     private String login(String username, String password, String tenantSlug, String terminalCode) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)

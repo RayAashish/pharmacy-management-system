@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, MessageCircle, X } from 'lucide-react';
 import { pharmaApi } from '../services/pharmaApi';
 import { SupplierDto } from '../types';
+import { openExternalUrl } from '../utils/openExternalUrl';
 
 export interface WhatsappOrderLine {
   itemId: number;
@@ -345,7 +346,7 @@ export const DistributorWhatsappModal: React.FC<DistributorWhatsappModalProps> =
             <button
               type="button"
               disabled={selectedLines.length === 0}
-              onClick={() => window.open(waHref, '_blank', 'noopener,noreferrer')}
+              onClick={() => void openExternalUrl(waHref, 'Opening WhatsApp...')}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#15803D] hover:bg-[#166534] disabled:opacity-50 text-white font-semibold cursor-pointer"
             >
               <MessageCircle className="w-3.5 h-3.5" />

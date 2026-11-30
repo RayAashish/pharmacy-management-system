@@ -1,4 +1,7 @@
 import { apiClient } from '../platform/apiClient';
+import { platformRuntime } from '../platform/runtime';
+import { STORAGE_KEYS } from '../platform/contracts';
+import { executeWithOfflineOutbox } from './offlineSyncEngine';
 import {
   ActiveShiftStatusDto,
   AdjustmentType,
@@ -69,7 +72,46 @@ import {
   ForgotPasswordVerifyOtpResponse,
   PlatformControlOverviewDto,
   PlatformTenantDetailDto,
+  PeerReconcileResponse,
+  ReplayBatchResponse,
+  WorkspaceSnapshotDto,
 } from '../types';
+
+function readCachedStoreSettings(): StoreSettingsDto {
+  return (
+    platformRuntime.storage.getJson<StoreSettingsDto>(STORAGE_KEYS.STORE_SETTINGS) ?? {
+      tenantId: 'offline',
+      tenantSlug: 'offline',
+      storeName: 'PharmaFlow',
+      legalName: 'PharmaFlow Pharmacy',
+      tagline: '',
+      logoUrl: '/logo.svg',
+      licenseNumber: '',
+      taxRegistrationNo: '',
+      address: '',
+      phone: '',
+      email: '',
+      receiptFooter: 'Queued offline — invoice number will be assigned automatically upon sync.',
+      receiptPaperSize: '80MM',
+      calendarMode: 'AD_ONLY',
+      fiscalYearCode: 'OFFLINE',
+      currencySymbol: 'Rs',
+      updatedAt: new Date().toISOString(),
+    }
+  );
+}
+
+function readCachedUsername(): string {
+  return platformRuntime.storage.getJson<UserAccountDto>(STORAGE_KEYS.AUTH_USER)?.username ?? 'cashier';
+}
+
+function readCachedTerminalCode(): string {
+  return (
+    platformRuntime.storage.getSessionItem(STORAGE_KEYS.TERMINAL_CODE) ??
+    platformRuntime.storage.getItem(STORAGE_KEYS.TERMINAL_CODE) ??
+    'Counter-1'
+  );
+}
 
 export const pharmaApi = {
   health: () => apiClient.get<HealthResponse>('/api/v1/health'),
@@ -307,7 +349,58 @@ export const pharmaApi = {
       amount: number;
       referenceNo: string;
     }>;
-  }) => apiClient.post<SalesBillDto>('/api/v1/bills/finalize', payload),
+  }) =>
+    executeWithOfflineOutbox<SalesBillDto>({
+      operationType: 'FINALIZE_SALE',
+      summary: `Sale bill (${payload.customerName || 'Walk-in Customer'})`,
+      payload,
+      executeOnline: () => apiClient.post<SalesBillDto>('/api/v1/bills/finalize', payload),
+      buildOfflineResult: (clientMutationId) => {
+        const now = new Date().toISOString();
+        const paidTotal = payload.payments
+          .filter((p) => p.paymentMode !== 'CREDIT_ACCOUNT')
+          .reduce((acc, p) => acc + p.amount, 0);
+        const total = payload.payments.reduce((acc, p) => acc + p.amount, 0);
+        return {
+          offlineQueued: true,
+          id: -Date.now(),
+          invoiceNumber: `OFFLINE-${clientMutationId.slice(0, 8).toUpperCase()}`,
+          status: 'FINALIZED',
+          terminalId: null,
+          terminalCode: readCachedTerminalCode(),
+          terminalDisplayName: readCachedTerminalCode(),
+          cashierUsername: readCachedUsername(),
+          customerId: payload.customerId ?? null,
+          customerName: payload.customerName || 'Walk-in Customer',
+          customerPhone: payload.customerPhone || '',
+          subtotalAmount: total,
+          lineDiscountTotal: 0,
+          billDiscountPercent: payload.billDiscountPercent,
+          billDiscountAmount: 0,
+          taxableAmount: total,
+          taxAmount: 0,
+          grandTotal: total,
+          paidAmount: paidTotal,
+          changeAmount: Math.max(0, paidTotal - total),
+          holdLabel: null,
+          notes: payload.notes ? `${payload.notes} [Offline Queued]` : '[Offline Queued]',
+          controlledPatientDetails: payload.controlledPatientDetails,
+          voidReason: null,
+          voidedBy: null,
+          voidedAt: null,
+          finalizedAt: now,
+          createdAt: now,
+          items: [],
+          payments: payload.payments.map((p, idx) => ({
+            id: -(idx + 1),
+            paymentMode: p.paymentMode,
+            amount: p.amount,
+            referenceNo: p.referenceNo,
+          })),
+          storeSettings: readCachedStoreSettings(),
+        };
+      },
+    }),
 
   holdBill: (payload: {
     heldBillId: number | null;
@@ -326,7 +419,49 @@ export const pharmaApi = {
       discountPercent: number;
       courseDays?: number | null;
     }>;
-  }) => apiClient.post<SalesBillDto>('/api/v1/bills/hold', payload),
+  }) =>
+    executeWithOfflineOutbox<SalesBillDto>({
+      operationType: 'HOLD_BILL',
+      summary: `Held bill (${payload.holdLabel || payload.customerName || 'Walk-in'})`,
+      payload,
+      executeOnline: () => apiClient.post<SalesBillDto>('/api/v1/bills/hold', payload),
+      buildOfflineResult: (clientMutationId) => {
+        const now = new Date().toISOString();
+        return {
+          offlineQueued: true,
+          id: -Date.now(),
+          invoiceNumber: null,
+          status: 'HELD',
+          terminalId: null,
+          terminalCode: readCachedTerminalCode(),
+          terminalDisplayName: readCachedTerminalCode(),
+          cashierUsername: readCachedUsername(),
+          customerId: payload.customerId ?? null,
+          customerName: payload.customerName || 'Walk-in Customer',
+          customerPhone: payload.customerPhone || '',
+          subtotalAmount: 0,
+          lineDiscountTotal: 0,
+          billDiscountPercent: payload.billDiscountPercent,
+          billDiscountAmount: 0,
+          taxableAmount: 0,
+          taxAmount: 0,
+          grandTotal: 0,
+          paidAmount: 0,
+          changeAmount: 0,
+          holdLabel: payload.holdLabel || `OFFLINE-${clientMutationId.slice(0, 6).toUpperCase()}`,
+          notes: payload.notes,
+          controlledPatientDetails: payload.controlledPatientDetails,
+          voidReason: null,
+          voidedBy: null,
+          voidedAt: null,
+          finalizedAt: null,
+          createdAt: now,
+          items: [],
+          payments: [],
+          storeSettings: readCachedStoreSettings(),
+        };
+      },
+    }),
 
   listHeldBills: () => apiClient.get<HeldBillSummaryDto[]>('/api/v1/bills/held'),
   discardHeldBill: (id: number) => apiClient.delete(`/api/v1/bills/held/${id}`),
@@ -484,7 +619,35 @@ export const pharmaApi = {
     address?: string;
     creditLimit?: number;
     chronicNotes?: string;
-  }) => apiClient.post<CustomerDto>('/api/v1/customers', payload),
+  }) => {
+    const tempCustomerId = -Math.abs(Date.now());
+    return executeWithOfflineOutbox<CustomerDto>({
+      operationType: 'CREATE_CUSTOMER',
+      tempCustomerId,
+      summary: `Customer "${payload.name}"`,
+      payload,
+      executeOnline: () => apiClient.post<CustomerDto>('/api/v1/customers', payload),
+      buildOfflineResult: () => {
+        const now = new Date().toISOString();
+        return {
+          offlineQueued: true,
+          id: tempCustomerId,
+          name: payload.name,
+          phone: payload.phone ?? '',
+          phoneCountryCode: payload.phoneCountryCode ?? '+977',
+          idDocumentType: payload.idDocumentType ?? null,
+          idDocumentNumber: payload.idDocumentNumber ?? null,
+          address: payload.address ?? '',
+          creditBalance: 0,
+          creditLimit: payload.creditLimit ?? 5000,
+          chronicNotes: payload.chronicNotes ?? '',
+          active: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+      },
+    });
+  },
   updateCustomer: (
     id: number,
     payload: {
@@ -497,7 +660,33 @@ export const pharmaApi = {
       creditLimit?: number;
       chronicNotes?: string;
     }
-  ) => apiClient.put<CustomerDto>(`/api/v1/customers/${id}`, payload),
+  ) =>
+    executeWithOfflineOutbox<CustomerDto>({
+      operationType: 'UPDATE_CUSTOMER',
+      targetId: id,
+      summary: `Update customer "${payload.name}"`,
+      payload,
+      executeOnline: () => apiClient.put<CustomerDto>(`/api/v1/customers/${id}`, payload),
+      buildOfflineResult: () => {
+        const now = new Date().toISOString();
+        return {
+          offlineQueued: true,
+          id,
+          name: payload.name,
+          phone: payload.phone ?? '',
+          phoneCountryCode: payload.phoneCountryCode ?? '+977',
+          idDocumentType: payload.idDocumentType ?? null,
+          idDocumentNumber: payload.idDocumentNumber ?? null,
+          address: payload.address ?? '',
+          creditBalance: 0,
+          creditLimit: payload.creditLimit ?? 5000,
+          chronicNotes: payload.chronicNotes ?? '',
+          active: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+      },
+    }),
   listDeletedCustomers: (q?: string) =>
     apiClient.get<CustomerDto[]>(`/api/v1/customers/deleted${q ? `?q=${encodeURIComponent(q)}` : ''}`),
   deleteCustomer: (
@@ -536,7 +725,30 @@ export const pharmaApi = {
       referenceNo?: string;
       notes?: string;
     }
-  ) => apiClient.post<CustomerCreditPaymentDto>(`/api/v1/customers/${id}/repayments`, payload),
+  ) =>
+    executeWithOfflineOutbox<CustomerCreditPaymentDto>({
+      operationType: 'RECORD_REPAYMENT',
+      targetId: id,
+      summary: `Khata repayment (${payload.amount})`,
+      payload,
+      executeOnline: () => apiClient.post<CustomerCreditPaymentDto>(`/api/v1/customers/${id}/repayments`, payload),
+      buildOfflineResult: () => ({
+        offlineQueued: true,
+        id: -Date.now(),
+        customerId: id,
+        customerName: 'Offline Queued',
+        amount: payload.amount,
+        paymentMode: payload.paymentMode,
+        referenceNo: payload.referenceNo ?? '',
+        notes: payload.notes ?? '',
+        receivedBy: readCachedUsername(),
+        terminalId: null,
+        terminalCode: readCachedTerminalCode(),
+        terminalDisplayName: readCachedTerminalCode(),
+        createdAt: new Date().toISOString(),
+        transactionType: 'REPAYMENT',
+      }),
+    }),
   getCustomerLedger: (id: number) => apiClient.get<CustomerLedgerDto>(`/api/v1/customers/${id}/ledger`),
   getLastCustomerRx: (id: number) => apiClient.get<LastCustomerRxDto>(`/api/v1/customers/${id}/last-rx`),
 
@@ -620,4 +832,23 @@ export const pharmaApi = {
     apiClient.post<BackupHistoryDto>(`/api/v1/platform/tenants/${id}/force-backup`),
   sendTenantAdminRecoveryOtp: (id: string) =>
     apiClient.post<SendSecurityOtpResponse>(`/api/v1/platform/tenants/${id}/send-admin-recovery-otp`),
+
+  // Offline Outbox Replay & Bidirectional Host Reconciliation
+  syncReplayBatch: (payload: {
+    terminalCode?: string;
+    items: Array<{
+      clientMutationId: string;
+      operationType: string;
+      targetId?: number | null;
+      tempCustomerId?: number | null;
+      createdAt?: string;
+      payload: unknown;
+    }>;
+  }) => apiClient.post<ReplayBatchResponse>('/api/v1/sync/replay-batch', payload),
+  syncExportSnapshot: (since?: string) =>
+    apiClient.get<WorkspaceSnapshotDto>(
+      `/api/v1/sync/snapshot${since ? `?since=${encodeURIComponent(since)}` : ''}`
+    ),
+  syncPeerReconcile: (payload: { sourceLabel?: string; snapshot?: WorkspaceSnapshotDto }) =>
+    apiClient.post<PeerReconcileResponse>('/api/v1/sync/peer-reconcile', payload),
 };
