@@ -27,6 +27,8 @@ public interface MedicineItemRepository extends JpaRepository<MedicineItem, Long
 
     List<MedicineItem> findByTenantIdAndGenericSaltIgnoreCaseAndActiveTrueOrderByBrandNameAsc(UUID tenantId, String genericSalt);
 
+    List<MedicineItem> findByTenantIdAndActiveTrueOrderByBrandNameAsc(UUID tenantId);
+
     @Query("""
             SELECT m FROM MedicineItem m
             WHERE m.tenantId = :tenantId

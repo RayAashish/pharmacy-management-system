@@ -109,16 +109,14 @@ public class InventoryServiceImpl implements InventoryService {
     @Override
     @Transactional(readOnly = true)
     public List<InventoryDtos.PosSearchItemDto> findGenericSubstitutes(Long itemId) {
-        CatalogDtos.MedicineItemDto target = catalogService.getMedicine(itemId);
-        List<CatalogDtos.MedicineItemDto> sameSalt = catalogService.findActiveByGenericSalt(target.genericSalt())
-                .stream()
-                .filter(m -> !Objects.equals(m.id(), itemId))
-                .toList();
-        return buildPosSearchItems(sameSalt).stream()
+        List<CatalogDtos.MedicineItemDto> equivalents = catalogService.findEquivalentMedicines(itemId);
+        return buildPosSearchItems(equivalents).stream()
                 .filter(pos -> pos.totalAvailableBaseUnits() > 0 && !pos.validBatches().isEmpty())
-                .sorted(Comparator.comparing(
-                        (InventoryDtos.PosSearchItemDto p) -> p.validBatches().getFirst().expiryDate()
-                ))
+                .sorted(Comparator
+                        .comparing((InventoryDtos.PosSearchItemDto p) ->
+                                p.estimatedMarginPercent() != null ? p.estimatedMarginPercent() : BigDecimal.ZERO)
+                        .reversed()
+                        .thenComparing(p -> p.validBatches().getFirst().expiryDate()))
                 .toList();
     }
 
@@ -143,14 +141,26 @@ public class InventoryServiceImpl implements InventoryService {
             long totalAvailable = validDtos.stream().mapToLong(InventoryDtos.StockBatchDto::baseUnitsAvailable).sum();
             boolean nearExpiryWarning = validDtos.stream()
                     .anyMatch(b -> b.expiryStatus() == ExpiryStatus.NEAR_EXPIRY);
+            BigDecimal estimatedMargin = computeBatchMarginPercent(validDtos.isEmpty() ? null : validDtos.getFirst());
             return new InventoryDtos.PosSearchItemDto(
                     item,
                     totalAvailable,
                     InventoryService.formatStockDisplay(totalAvailable, item.unitsPerPack(), item.dosageForm(), item.unitType()),
                     nearExpiryWarning,
-                    validDtos
+                    validDtos,
+                    estimatedMargin
             );
         }).toList();
+    }
+
+    private static @Nullable BigDecimal computeBatchMarginPercent(InventoryDtos.@Nullable StockBatchDto batch) {
+        if (batch == null || batch.mrpPerPack().compareTo(BigDecimal.ZERO) <= 0) {
+            return null;
+        }
+        return batch.mrpPerPack()
+                .subtract(batch.purchaseRatePerPack())
+                .multiply(HUNDRED)
+                .divide(batch.mrpPerPack(), 1, RoundingMode.HALF_UP);
     }
 
     @Override

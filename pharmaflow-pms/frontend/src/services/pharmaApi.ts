@@ -14,10 +14,12 @@ import {
   CustomerCreditPaymentDto,
   CustomerDto,
   CustomerLedgerDto,
+  CustomerRevisionDto,
   DosageForm,
   DrugSchedule,
   HealthResponse,
   HeldBillSummaryDto,
+  InsightsOverviewDto,
   InventoryItemSummaryDto,
   LastCustomerRxDto,
   LoginResponse,
@@ -29,12 +31,16 @@ import {
   PublicStoreProfileDto,
   PurchaseInvoiceDto,
   QuarantineStockLogDto,
+  RefillAlertDto,
+  RefillChannelDto,
+  RefillReminderResultDto,
   RefundMode,
   RegisterPharmacyRequest,
   RestoreResultDto,
   ReturnReason,
   SalesBillDto,
   SalesReturnDto,
+  SaltComponentDto,
   SellUnitMode,
   StockAdjustmentDto,
   StockDisposition,
@@ -163,6 +169,7 @@ export const pharmaApi = {
     apiClient.post<MedicineItemDto>('/api/v1/catalog', payload),
   updateMedicine: (id: number, payload: UpsertMedicineRequest) =>
     apiClient.put<MedicineItemDto>(`/api/v1/catalog/${id}`, payload),
+  listCatalogSalts: () => apiClient.get<SaltComponentDto[]>('/api/v1/catalog/salts'),
 
   // Inventory & Purchases
   searchPosItems: (q?: string) =>
@@ -290,6 +297,7 @@ export const pharmaApi = {
       sellUnitMode: SellUnitMode;
       quantity: number;
       discountPercent: number;
+      courseDays?: number | null;
     }>;
     payments: Array<{
       paymentMode: PaymentMode;
@@ -313,6 +321,7 @@ export const pharmaApi = {
       sellUnitMode: SellUnitMode;
       quantity: number;
       discountPercent: number;
+      courseDays?: number | null;
     }>;
   }) => apiClient.post<SalesBillDto>('/api/v1/bills/hold', payload),
 
@@ -378,7 +387,9 @@ export const pharmaApi = {
     calendarMode: CalendarMode;
     fiscalYearCode: string;
     currencySymbol: string;
-  }) => apiClient.put<StoreSettingsDto>('/api/v1/settings', payload),
+    autoRefillRemindersEnabled?: boolean;
+    currentPassword: string;
+  }) => apiClient.put<StoreSettingsDto>('/api/v1/tenant/settings', payload),
 
   uploadLogo: (file: File) => {
     const fd = new FormData();
@@ -478,6 +489,27 @@ export const pharmaApi = {
       chronicNotes?: string;
     }
   ) => apiClient.put<CustomerDto>(`/api/v1/customers/${id}`, payload),
+  listDeletedCustomers: (q?: string) =>
+    apiClient.get<CustomerDto[]>(`/api/v1/customers/deleted${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  deleteCustomer: (id: number, payload?: { reason?: string; adminOverride?: boolean }) =>
+    apiClient.delete<CustomerDto>(`/api/v1/customers/${id}`, payload ?? {}),
+  restoreCustomer: (id: number) =>
+    apiClient.post<CustomerDto>(`/api/v1/customers/${id}/restore`),
+  getCustomerHistory: (id: number) =>
+    apiClient.get<CustomerRevisionDto[]>(`/api/v1/customers/${id}/history`),
+  listRefillAlerts: (windowDays = 3, overdueDays = 7) =>
+    apiClient.get<RefillAlertDto[]>(`/api/v1/customers/refills/due?windowDays=${windowDays}&overdueDays=${overdueDays}`),
+  recordRefillReminder: (billItemId: number, payload?: { channel?: string; messageText?: string }) =>
+    apiClient.post<RefillReminderResultDto>(`/api/v1/customers/refills/${billItemId}/remind`, payload ?? {}),
+  listRefillChannels: () =>
+    apiClient.get<RefillChannelDto[]>('/api/v1/customers/refills/channels'),
+  getInsightsOverview: (preset: 'TODAY' | '7D' | '30D' | 'CUSTOM' = '30D', from?: string, to?: string) => {
+    const params = new URLSearchParams();
+    params.set('preset', preset);
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    return apiClient.get<InsightsOverviewDto>(`/api/v1/insights/overview?${params.toString()}`);
+  },
   recordCustomerRepayment: (
     id: number,
     payload: {

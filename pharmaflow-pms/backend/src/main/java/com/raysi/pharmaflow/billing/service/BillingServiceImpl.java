@@ -35,6 +35,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -199,7 +200,8 @@ public class BillingServiceImpl implements BillingService {
                 BigDecimal lineGross,
                 BigDecimal discPct,
                 BigDecimal lineDisc,
-                BigDecimal netAfterLineDisc
+                BigDecimal netAfterLineDisc,
+                @Nullable Integer courseDays
         ) {}
 
         List<SliceDraft> drafts = new ArrayList<>(allocatedSlices.size());
@@ -224,7 +226,7 @@ public class BillingServiceImpl implements BillingService {
 
             subtotal = subtotal.add(lineGross);
             lineDiscTotal = lineDiscTotal.add(lineDisc);
-            drafts.add(new SliceDraft(slice, med, lineGross, discPct, lineDisc, netAfterLine));
+            drafts.add(new SliceDraft(slice, med, lineGross, discPct, lineDisc, netAfterLine, srcLine.courseDays()));
         }
 
         BigDecimal netAfterLineDiscountsTotal = subtotal.subtract(lineDiscTotal);
@@ -280,6 +282,13 @@ public class BillingServiceImpl implements BillingService {
             itemEntity.setTaxRatePercent(taxRate);
             itemEntity.setTaxAmount(taxAmt);
             itemEntity.setLineTotal(lineTotal);
+            Integer resolvedCourseDays = d.courseDays() != null && d.courseDays() > 0
+                    ? d.courseDays()
+                    : d.med().defaultCourseDays();
+            itemEntity.setCourseDays(resolvedCourseDays);
+            if (resolvedCourseDays != null && resolvedCourseDays > 0) {
+                itemEntity.setExpectedRefillDate(LocalDate.now().plusDays(resolvedCourseDays));
+            }
             bill.addItem(itemEntity);
         }
 
@@ -498,6 +507,10 @@ public class BillingServiceImpl implements BillingService {
             itemEntity.setTaxRatePercent(med.taxRatePercent());
             itemEntity.setTaxAmount(taxAmt);
             itemEntity.setLineTotal(lineTotal);
+            Integer resolvedCourseDays = lineReq.courseDays() != null && lineReq.courseDays() > 0
+                    ? lineReq.courseDays()
+                    : med.defaultCourseDays();
+            itemEntity.setCourseDays(resolvedCourseDays);
             bill.addItem(itemEntity);
         }
 
@@ -766,7 +779,10 @@ public class BillingServiceImpl implements BillingService {
                         i.getTaxableAmount(),
                         i.getTaxRatePercent(),
                         i.getTaxAmount(),
-                        i.getLineTotal()
+                        i.getLineTotal(),
+                        i.getCourseDays(),
+                        i.getExpectedRefillDate(),
+                        i.getLastRemindedAt()
                 ))
                 .toList();
 

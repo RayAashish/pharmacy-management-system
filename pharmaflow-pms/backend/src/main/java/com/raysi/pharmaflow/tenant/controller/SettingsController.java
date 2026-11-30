@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/api/v1/settings")
+@RequestMapping({"/api/v1/settings", "/api/v1/tenant/settings"})
 public class SettingsController {
 
     private final TenantService tenantService;

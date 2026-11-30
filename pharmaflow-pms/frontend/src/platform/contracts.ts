@@ -46,7 +46,7 @@ export interface ApiClient {
   postMultipart<T>(path: string, formData: FormData): Promise<T>;
   put<T>(path: string, body?: unknown): Promise<T>;
   patch<T>(path: string, body?: unknown): Promise<T>;
-  delete(path: string): Promise<void>;
+  delete<T = void>(path: string, body?: unknown): Promise<T>;
   downloadBlob(path: string, fallbackFilename: string): Promise<void>;
   resolveUrl(path: string): string;
 }

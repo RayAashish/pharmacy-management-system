@@ -20,12 +20,14 @@ import {
   DrugSchedule,
   InventoryItemSummaryDto,
   MedicineItemDto,
+  SaltComponentDto,
   StockBatchDto,
   StockFilter,
   StoreSettingsDto,
   UnitType,
   UserRole,
 } from '../types';
+import { MultiSaltInput } from './MultiSaltInput';
 import { formatMoney, formatScheduleBadge } from '../utils/formatters';
 
 interface InventoryViewProps {
@@ -56,11 +58,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
 
   // Add/Edit Medicine Modal
   const [medModalItem, setMedModalItem] = useState<MedicineItemDto | 'NEW' | null>(null);
+  const [knownSalts, setKnownSalts] = useState<SaltComponentDto[]>([]);
   const [medForm, setMedForm] = useState({
     sku: '',
     barcode: '',
     brandName: '',
     genericSalt: '',
+    saltComponents: [{ saltName: '', strength: '' }] as SaltComponentDto[],
+    isSaltNotApplicable: false,
+    defaultCourseDays: '',
     manufacturer: '',
     dosageForm: 'TABLET' as DosageForm,
     unitType: 'STRIP' as UnitType,
@@ -111,6 +117,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
   };
 
   const openMedModal = (target: MedicineItemDto | 'NEW') => {
+    void pharmaApi.listCatalogSalts().then(setKnownSalts).catch(() => {});
     setMedModalItem(target);
     if (target === 'NEW') {
       setMedForm({
@@ -118,6 +125,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
         barcode: '',
         brandName: '',
         genericSalt: '',
+        saltComponents: [{ saltName: '', strength: '' }],
+        isSaltNotApplicable: false,
+        defaultCourseDays: '',
         manufacturer: '',
         dosageForm: 'TABLET',
         unitType: 'STRIP',
@@ -129,11 +139,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
         active: true,
       });
     } else {
+      const isNa = Boolean(target.isSaltNotApplicable) || target.genericSalt.trim().toUpperCase() === 'N/A';
+      const initialSalts = isNa
+        ? []
+        : target.saltComponents && target.saltComponents.length > 0
+          ? target.saltComponents.map((s) => ({ saltName: s.saltName, strength: s.strength ?? '' }))
+          : target.genericSalt.trim()
+            ? [{ saltName: target.genericSalt.trim(), strength: '' }]
+            : [{ saltName: '', strength: '' }];
       setMedForm({
         sku: target.sku,
         barcode: target.barcode ?? '',
         brandName: target.brandName,
         genericSalt: target.genericSalt,
+        saltComponents: initialSalts,
+        isSaltNotApplicable: isNa,
+        defaultCourseDays: target.defaultCourseDays != null ? String(target.defaultCourseDays) : '',
         manufacturer: target.manufacturer,
         dosageForm: target.dosageForm,
         unitType: target.unitType,
@@ -149,10 +170,45 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
 
   const handleSaveMedicine = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedSalts = medForm.isSaltNotApplicable
+      ? []
+      : medForm.saltComponents
+          .filter((s) => s.saltName.trim().length > 0)
+          .map((s) => ({ saltName: s.saltName.trim(), strength: s.strength.trim() }));
+    if (!medForm.isSaltNotApplicable && cleanedSalts.length === 0) {
+      setFeedback({
+        kind: 'error',
+        text: 'Add at least one active generic salt or mark salt combination as N/A.',
+      });
+      return;
+    }
+    const canonicalSalt = medForm.isSaltNotApplicable
+      ? 'N/A'
+      : cleanedSalts
+          .map((s) => (s.strength ? `${s.saltName} ${s.strength}` : s.saltName))
+          .join(' + ');
+    const parsedCourseDays = medForm.defaultCourseDays.trim()
+      ? Math.max(1, Number.parseInt(medForm.defaultCourseDays, 10) || 1)
+      : null;
+
     try {
       const payload = {
-        ...medForm,
+        sku: medForm.sku,
         barcode: medForm.barcode.trim() || null,
+        brandName: medForm.brandName,
+        genericSalt: canonicalSalt,
+        saltComponents: cleanedSalts,
+        isSaltNotApplicable: medForm.isSaltNotApplicable,
+        defaultCourseDays: parsedCourseDays,
+        manufacturer: medForm.manufacturer,
+        dosageForm: medForm.dosageForm,
+        unitType: medForm.unitType,
+        unitsPerPack: medForm.unitsPerPack,
+        hsnOrCategoryCode: medForm.hsnOrCategoryCode,
+        taxRatePercent: medForm.taxRatePercent,
+        drugSchedule: medForm.drugSchedule,
+        reorderLevelBaseUnits: medForm.reorderLevelBaseUnits,
+        active: medForm.active,
       };
       if (medModalItem === 'NEW') {
         await pharmaApi.createMedicine(payload);
@@ -162,6 +218,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
         setFeedback({ kind: 'success', text: `Updated medicine ${medForm.brandName}.` });
       }
       setMedModalItem(null);
+      void pharmaApi.listCatalogSalts().then(setKnownSalts).catch(() => {});
       await loadInventory();
     } catch (err) {
       setFeedback({
@@ -668,13 +725,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
               </div>
 
               <div>
-                <label className="block font-medium text-[#334155] mb-1">Generic Salt *</label>
-                <input
-                  type="text"
-                  required
-                  value={medForm.genericSalt}
-                  onChange={(e) => setMedForm({ ...medForm, genericSalt: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                <MultiSaltInput
+                  saltComponents={medForm.saltComponents}
+                  isNotApplicable={medForm.isSaltNotApplicable}
+                  suggestions={knownSalts}
+                  onChange={(nextComponents, nextNotApplicable) =>
+                    setMedForm({
+                      ...medForm,
+                      saltComponents: nextComponents,
+                      isSaltNotApplicable: nextNotApplicable,
+                      genericSalt: nextNotApplicable
+                        ? 'N/A'
+                        : nextComponents
+                            .filter((s) => s.saltName.trim().length > 0)
+                            .map((s) =>
+                              s.strength.trim() ? `${s.saltName.trim()} ${s.strength.trim()}` : s.saltName.trim()
+                            )
+                            .join(' + '),
+                    })
+                  }
                 />
               </div>
 
@@ -771,6 +840,36 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
                         ...medForm,
                         reorderLevelBaseUnits: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
                       })
+                    }
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">
+                    Default Course Days (Optional, Chronic Refills)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    placeholder="e.g. 30 for BP / Diabetes"
+                    value={medForm.defaultCourseDays}
+                    onChange={(e) =>
+                      setMedForm({ ...medForm, defaultCourseDays: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">HSN / Category Code</label>
+                  <input
+                    type="text"
+                    value={medForm.hsnOrCategoryCode}
+                    onChange={(e) =>
+                      setMedForm({ ...medForm, hsnOrCategoryCode: e.target.value })
                     }
                     className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
                   />

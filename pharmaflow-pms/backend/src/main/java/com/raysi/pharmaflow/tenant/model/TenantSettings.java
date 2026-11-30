@@ -61,6 +61,9 @@ public class TenantSettings {
     @Column(name = "currency_symbol", nullable = false, length = 12)
     private String currencySymbol = "$";
 
+    @Column(name = "auto_refill_reminders_enabled", nullable = false)
+    private boolean autoRefillRemindersEnabled = false;
+
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
 
@@ -96,6 +99,8 @@ public class TenantSettings {
     public void setFiscalYearCode(String fiscalYearCode) { this.fiscalYearCode = fiscalYearCode; }
     public String getCurrencySymbol() { return currencySymbol; }
     public void setCurrencySymbol(String currencySymbol) { this.currencySymbol = currencySymbol; }
+    public boolean isAutoRefillRemindersEnabled() { return autoRefillRemindersEnabled; }
+    public void setAutoRefillRemindersEnabled(boolean autoRefillRemindersEnabled) { this.autoRefillRemindersEnabled = autoRefillRemindersEnabled; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
 }

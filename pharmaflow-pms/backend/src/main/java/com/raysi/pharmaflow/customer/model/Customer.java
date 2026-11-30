@@ -46,6 +46,18 @@ public class Customer {
     @Column(name = "active", nullable = false)
     private boolean active = true;
 
+    @Column(name = "deleted_at")
+    private @Nullable Instant deletedAt;
+
+    @Column(name = "purge_after")
+    private @Nullable Instant purgeAfter;
+
+    @Column(name = "deleted_by_username", length = 100)
+    private @Nullable String deletedByUsername;
+
+    @Column(name = "deletion_reason", columnDefinition = "TEXT")
+    private @Nullable String deletionReason;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -71,6 +83,14 @@ public class Customer {
     public void setChronicNotes(String chronicNotes) { this.chronicNotes = chronicNotes; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
+    public @Nullable Instant getDeletedAt() { return deletedAt; }
+    public void setDeletedAt(@Nullable Instant deletedAt) { this.deletedAt = deletedAt; }
+    public @Nullable Instant getPurgeAfter() { return purgeAfter; }
+    public void setPurgeAfter(@Nullable Instant purgeAfter) { this.purgeAfter = purgeAfter; }
+    public @Nullable String getDeletedByUsername() { return deletedByUsername; }
+    public void setDeletedByUsername(@Nullable String deletedByUsername) { this.deletedByUsername = deletedByUsername; }
+    public @Nullable String getDeletionReason() { return deletionReason; }
+    public void setDeletionReason(@Nullable String deletionReason) { this.deletionReason = deletionReason; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

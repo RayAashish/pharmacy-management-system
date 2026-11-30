@@ -77,8 +77,19 @@ public final class InventoryDtos {
             long totalAvailableBaseUnits,
             String formattedAvailable,
             boolean nearExpiryWarning,
-            List<StockBatchDto> validBatches
-    ) {}
+            List<StockBatchDto> validBatches,
+            @Nullable BigDecimal estimatedMarginPercent
+    ) {
+        public PosSearchItemDto(
+                CatalogDtos.MedicineItemDto item,
+                long totalAvailableBaseUnits,
+                String formattedAvailable,
+                boolean nearExpiryWarning,
+                List<StockBatchDto> validBatches
+        ) {
+            this(item, totalAvailableBaseUnits, formattedAvailable, nearExpiryWarning, validBatches, null);
+        }
+    }
 
     public record BatchAllocationRequest(
             int requestIndex,

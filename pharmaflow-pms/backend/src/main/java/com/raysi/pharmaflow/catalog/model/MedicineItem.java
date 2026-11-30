@@ -8,6 +8,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.ColumnTransformer;
 import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
@@ -38,6 +39,16 @@ public class MedicineItem {
 
     @Column(name = "generic_salt", nullable = false, length = 200)
     private String genericSalt = "";
+
+    @ColumnTransformer(write = "?::jsonb")
+    @Column(name = "salt_components", nullable = false, columnDefinition = "jsonb")
+    private String saltComponentsJson = "[]";
+
+    @Column(name = "is_salt_not_applicable", nullable = false)
+    private boolean saltNotApplicable = false;
+
+    @Column(name = "default_course_days")
+    private @Nullable Integer defaultCourseDays;
 
     @Column(name = "manufacturer", nullable = false, length = 140)
     private String manufacturer = "";
@@ -88,6 +99,12 @@ public class MedicineItem {
     public void setBrandName(String brandName) { this.brandName = brandName; }
     public String getGenericSalt() { return genericSalt; }
     public void setGenericSalt(String genericSalt) { this.genericSalt = genericSalt; }
+    public String getSaltComponentsJson() { return saltComponentsJson; }
+    public void setSaltComponentsJson(String saltComponentsJson) { this.saltComponentsJson = saltComponentsJson; }
+    public boolean isSaltNotApplicable() { return saltNotApplicable; }
+    public void setSaltNotApplicable(boolean saltNotApplicable) { this.saltNotApplicable = saltNotApplicable; }
+    public @Nullable Integer getDefaultCourseDays() { return defaultCourseDays; }
+    public void setDefaultCourseDays(@Nullable Integer defaultCourseDays) { this.defaultCourseDays = defaultCourseDays; }
     public String getManufacturer() { return manufacturer; }
     public void setManufacturer(String manufacturer) { this.manufacturer = manufacturer; }
     public DosageForm getDosageForm() { return dosageForm; }

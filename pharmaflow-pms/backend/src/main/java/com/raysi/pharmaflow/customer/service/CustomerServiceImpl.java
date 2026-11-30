@@ -4,26 +4,40 @@ import com.raysi.pharmaflow.common.event.AuditLogEvent;
 import com.raysi.pharmaflow.common.event.TenantDataChangedEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
+import com.raysi.pharmaflow.common.security.AuthenticatedUser;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
 import com.raysi.pharmaflow.customer.dto.CustomerDtos;
 import com.raysi.pharmaflow.customer.model.Customer;
 import com.raysi.pharmaflow.customer.model.CustomerCreditPayment;
+import com.raysi.pharmaflow.customer.model.CustomerRevisionHistory;
 import com.raysi.pharmaflow.customer.repository.CustomerCreditPaymentRepository;
 import com.raysi.pharmaflow.customer.repository.CustomerRepository;
+import com.raysi.pharmaflow.customer.repository.CustomerRevisionHistoryRepository;
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import com.raysi.pharmaflow.tenant.service.TenantService;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -34,28 +48,39 @@ import java.util.UUID;
 @Service
 public class CustomerServiceImpl implements CustomerService {
 
+    private static final Logger log = LoggerFactory.getLogger(CustomerServiceImpl.class);
     private static final BigDecimal DEFAULT_LIMIT = new BigDecimal("5000.00");
     private static final BigDecimal NEAR_LIMIT_THRESHOLD = new BigDecimal("0.80");
     private static final Set<String> REPAYMENT_MODES = Set.of("CASH", "QR_DIGITAL", "CARD");
+    private static final long SOFT_DELETE_RETENTION_DAYS = 90L;
 
     private final CustomerRepository customerRepository;
+    private final CustomerRevisionHistoryRepository revisionRepository;
     private final CustomerCreditPaymentRepository paymentRepository;
     private final TenantService tenantService;
+    private final List<RefillNotificationProvider> refillProviders;
     private final ApplicationEventPublisher eventPublisher;
     private final JdbcTemplate jdbcTemplate;
+    private final ObjectMapper objectMapper;
 
     public CustomerServiceImpl(
             CustomerRepository customerRepository,
+            CustomerRevisionHistoryRepository revisionRepository,
             CustomerCreditPaymentRepository paymentRepository,
             TenantService tenantService,
+            List<RefillNotificationProvider> refillProviders,
             ApplicationEventPublisher eventPublisher,
-            JdbcTemplate jdbcTemplate
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper
     ) {
         this.customerRepository = customerRepository;
+        this.revisionRepository = revisionRepository;
         this.paymentRepository = paymentRepository;
         this.tenantService = tenantService;
+        this.refillProviders = refillProviders;
         this.eventPublisher = eventPublisher;
         this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -74,9 +99,12 @@ public class CustomerServiceImpl implements CustomerService {
     ) {
         UUID tenantId = SecurityUtils.currentTenantId();
         String query = q != null ? q.trim() : "";
-        Map<Long, Instant> activityMap = loadLastActivityByCustomer(tenantId);
-
         String normalizedFilter = filter != null ? filter.trim().toUpperCase(Locale.ROOT) : "ALL";
+        if ("DELETED".equals(normalizedFilter)) {
+            return listDeletedCustomers(query);
+        }
+
+        Map<Long, Instant> activityMap = loadLastActivityByCustomer(tenantId);
         String normalizedSort = sortBy != null ? sortBy.trim().toLowerCase(Locale.ROOT) : "balance";
         boolean ascending = "ASC".equalsIgnoreCase(sortDir != null ? sortDir.trim() : ("name".equals(normalizedSort) ? "ASC" : "DESC"));
 
@@ -88,7 +116,6 @@ public class CustomerServiceImpl implements CustomerService {
             case "lastactivity", "last_activity" -> Comparator.comparing(
                     c -> c.lastTransactionAt() != null ? c.lastTransactionAt() : c.updatedAt()
             );
-            case "balance" -> Comparator.comparing(CustomerDtos.CustomerDto::creditBalance);
             default -> Comparator.comparing(CustomerDtos.CustomerDto::creditBalance);
         };
         if (!ascending) {
@@ -105,9 +132,20 @@ public class CustomerServiceImpl implements CustomerService {
 
     @Override
     @Transactional(readOnly = true)
+    public List<CustomerDtos.CustomerDto> listDeletedCustomers(@Nullable String q) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        String query = q != null ? q.trim() : "";
+        Map<Long, Instant> activityMap = loadLastActivityByCustomer(tenantId);
+        return customerRepository.searchDeletedCustomers(tenantId, query).stream()
+                .map(c -> toDto(c, activityMap.get(c.getId())))
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public CustomerDtos.CustomerDto getCustomer(Long id) {
         UUID tenantId = SecurityUtils.currentTenantId();
-        Customer customer = loadCustomer(id, tenantId);
+        Customer customer = loadCustomerIncludingDeleted(id, tenantId);
         Instant lastAt = loadLastActivityByCustomer(tenantId).get(id);
         return toDto(customer, lastAt);
     }
@@ -117,7 +155,7 @@ public class CustomerServiceImpl implements CustomerService {
     public CustomerDtos.CustomerDto createCustomer(CustomerDtos.UpsertCustomerRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();
         String phone = request.phone() != null ? request.phone().trim() : "";
-        if (!phone.isEmpty() && customerRepository.findByTenantIdAndPhone(tenantId, phone).isPresent()) {
+        if (!phone.isEmpty() && customerRepository.findByTenantIdAndPhoneAndDeletedAtIsNull(tenantId, phone).isPresent()) {
             throw new BusinessRuleException("DUPLICATE_CUSTOMER_PHONE", "Customer already registered with phone: " + phone);
         }
         Customer customer = new Customer();
@@ -127,6 +165,15 @@ public class CustomerServiceImpl implements CustomerService {
         customer.setCreatedAt(now);
         customer.setUpdatedAt(now);
         Customer saved = customerRepository.saveAndFlush(customer);
+
+        recordRevision(
+                tenantId,
+                Objects.requireNonNull(saved.getId()),
+                "CREATED",
+                Map.of(),
+                snapshotOf(saved),
+                "Registered customer " + saved.getName()
+        );
         eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "CUSTOMER_CREATED"));
         return toDto(saved, null);
     }
@@ -135,18 +182,216 @@ public class CustomerServiceImpl implements CustomerService {
     @Transactional
     public CustomerDtos.CustomerDto updateCustomer(Long id, CustomerDtos.UpsertCustomerRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();
-        Customer customer = loadCustomer(id, tenantId);
+        Customer customer = loadActiveCustomer(id, tenantId);
         String phone = request.phone() != null ? request.phone().trim() : "";
         if (!phone.isEmpty() && !phone.equals(customer.getPhone())
-                && customerRepository.findByTenantIdAndPhone(tenantId, phone).isPresent()) {
+                && customerRepository.findByTenantIdAndPhoneAndDeletedAtIsNull(tenantId, phone).isPresent()) {
             throw new BusinessRuleException("DUPLICATE_CUSTOMER_PHONE", "Phone already assigned to another customer: " + phone);
         }
+
+        Map<String, Object> beforeSnap = snapshotOf(customer);
         applyFields(customer, request, phone);
         customer.setUpdatedAt(Instant.now());
         Customer saved = customerRepository.saveAndFlush(customer);
+        Map<String, Object> afterSnap = snapshotOf(saved);
+
+        List<CustomerDtos.CustomerFieldDiffDto> diffs = computeFieldDiffs(beforeSnap, afterSnap);
+        String summary = diffs.isEmpty()
+                ? "Profile re-saved with no field modifications"
+                : diffs.stream()
+                        .map(d -> d.label() + ": " + d.oldValue() + " -> " + d.newValue())
+                        .collect(java.util.stream.Collectors.joining("; "));
+
+        recordRevision(tenantId, Objects.requireNonNull(saved.getId()), "UPDATED", beforeSnap, afterSnap, summary);
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.CUSTOMER_UPDATED,
+                "Customer",
+                String.valueOf(id),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Updated customer profile for " + saved.getName() + (diffs.isEmpty() ? "" : " (" + summary + ")"),
+                beforeSnap,
+                afterSnap
+        ));
         eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "CUSTOMER_UPDATED"));
+
         Instant lastAt = loadLastActivityByCustomer(tenantId).get(id);
         return toDto(saved, lastAt);
+    }
+
+    @Override
+    @Transactional
+    public CustomerDtos.CustomerDto deleteCustomer(Long id, CustomerDtos.@Nullable DeleteCustomerRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        Customer customer = loadActiveCustomer(id, tenantId);
+        String reason = request != null && request.reason() != null ? request.reason().trim() : "";
+        boolean override = request != null && request.adminOverride();
+
+        if (customer.getCreditBalance().compareTo(BigDecimal.ZERO) > 0) {
+            boolean isAdmin = "ADMIN".equalsIgnoreCase(SecurityUtils.currentUser().role());
+            if (!override || !isAdmin || reason.isBlank()) {
+                throw new BusinessRuleException(
+                        "CUSTOMER_HAS_OPEN_CREDIT",
+                        "Customer " + customer.getName() + " has outstanding Khata balance ("
+                                + customer.getCreditBalance()
+                                + "). Settle dues or provide an Admin Override with deletion reason."
+                );
+            }
+        }
+
+        Map<String, Object> beforeSnap = snapshotOf(customer);
+        Instant now = Instant.now();
+        Instant purgeAfter = now.plus(SOFT_DELETE_RETENTION_DAYS, ChronoUnit.DAYS);
+        String actor = SecurityUtils.currentUsername();
+
+        customer.setActive(false);
+        customer.setDeletedAt(now);
+        customer.setPurgeAfter(purgeAfter);
+        customer.setDeletedByUsername(actor);
+        customer.setDeletionReason(reason.isBlank() ? "Soft deleted to 90-day vault" : reason);
+        customer.setUpdatedAt(now);
+        Customer saved = customerRepository.saveAndFlush(customer);
+        Map<String, Object> afterSnap = snapshotOf(saved);
+
+        String summary = "Moved to 90-day recovery vault by @" + actor
+                + (reason.isBlank() ? "" : " (" + reason + ")");
+        recordRevision(tenantId, Objects.requireNonNull(saved.getId()), "SOFT_DELETED", beforeSnap, afterSnap, summary);
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.CUSTOMER_SOFT_DELETED,
+                "Customer",
+                String.valueOf(id),
+                actor,
+                SecurityUtils.currentTerminalCode(),
+                "Soft-deleted customer " + saved.getName() + " (90-day vault; purge after " + purgeAfter + ")",
+                beforeSnap,
+                afterSnap
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "CUSTOMER_DELETED"));
+        return toDto(saved, loadLastActivityByCustomer(tenantId).get(id));
+    }
+
+    @Override
+    @Transactional
+    public CustomerDtos.CustomerDto restoreCustomer(Long id) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        Customer customer = loadCustomerIncludingDeleted(id, tenantId);
+        if (customer.getDeletedAt() == null) {
+            throw new BusinessRuleException("CUSTOMER_NOT_DELETED", "Customer " + customer.getName() + " is already active.");
+        }
+        String phone = customer.getPhone().trim();
+        if (!phone.isEmpty() && customerRepository.findByTenantIdAndPhoneAndDeletedAtIsNull(tenantId, phone).isPresent()) {
+            throw new BusinessRuleException(
+                    "DUPLICATE_CUSTOMER_PHONE",
+                    "Cannot restore because another active customer already uses phone " + phone
+            );
+        }
+
+        Map<String, Object> beforeSnap = snapshotOf(customer);
+        Instant now = Instant.now();
+        String actor = SecurityUtils.currentUsername();
+        customer.setDeletedAt(null);
+        customer.setPurgeAfter(null);
+        customer.setDeletedByUsername(null);
+        customer.setDeletionReason(null);
+        customer.setActive(true);
+        customer.setUpdatedAt(now);
+        Customer saved = customerRepository.saveAndFlush(customer);
+        Map<String, Object> afterSnap = snapshotOf(saved);
+
+        String summary = "Restored from 90-day recovery vault by @" + actor;
+        recordRevision(tenantId, Objects.requireNonNull(saved.getId()), "RESTORED", beforeSnap, afterSnap, summary);
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.CUSTOMER_RESTORED,
+                "Customer",
+                String.valueOf(id),
+                actor,
+                SecurityUtils.currentTerminalCode(),
+                "Restored customer " + saved.getName() + " from 90-day recovery vault",
+                beforeSnap,
+                afterSnap
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "CUSTOMER_RESTORED"));
+        return toDto(saved, loadLastActivityByCustomer(tenantId).get(id));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CustomerDtos.CustomerRevisionDto> getCustomerHistory(Long id) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        loadCustomerIncludingDeleted(id, tenantId);
+        return revisionRepository.findByTenantIdAndCustomerIdOrderByChangedAtDescIdDesc(tenantId, id)
+                .stream()
+                .map(rev -> {
+                    Map<String, Object> prev = parseJsonMap(rev.getPreviousSnapshotJson());
+                    Map<String, Object> next = rev.getNewSnapshotJson() != null ? parseJsonMap(rev.getNewSnapshotJson()) : null;
+                    List<CustomerDtos.CustomerFieldDiffDto> diffs = next != null && "UPDATED".equals(rev.getActionType())
+                            ? computeFieldDiffs(prev, next)
+                            : List.of();
+                    return new CustomerDtos.CustomerRevisionDto(
+                            Objects.requireNonNull(rev.getId()),
+                            rev.getCustomerId(),
+                            rev.getActionType(),
+                            rev.getChangedByUserId(),
+                            rev.getChangedByUsername(),
+                            prev,
+                            next,
+                            diffs,
+                            rev.getChangeSummary(),
+                            rev.getChangedAt()
+                    );
+                })
+                .toList();
+    }
+
+    @Override
+    @Scheduled(cron = "0 15 2 * * *")
+    @Transactional
+    public int purgeExpiredSoftDeletedCustomers() {
+        // System cron spans all pharmacy tenants, bypassing Hibernate @TenantId session filtering.
+        List<Map<String, Object>> expiredRows = jdbcTemplate.queryForList(
+                """
+                SELECT id, tenant_id
+                FROM customers
+                WHERE deleted_at IS NOT NULL
+                  AND purge_after IS NOT NULL
+                  AND purge_after < ?
+                """,
+                Timestamp.from(Instant.now())
+        );
+        if (expiredRows.isEmpty()) {
+            return 0;
+        }
+        int purged = 0;
+        for (Map<String, Object> row : expiredRows) {
+            Object idObj = row.get("id");
+            Object tidObj = row.get("tenant_id");
+            if (!(idObj instanceof Number num) || tidObj == null) {
+                continue;
+            }
+            long cid = num.longValue();
+            UUID tid = tidObj instanceof UUID u ? u : UUID.fromString(tidObj.toString());
+            jdbcTemplate.update(
+                    "UPDATE sales_bills SET customer_id = NULL WHERE tenant_id = ? AND customer_id = ?",
+                    tid, cid
+            );
+            jdbcTemplate.update(
+                    "UPDATE sales_returns SET customer_id = NULL WHERE tenant_id = ? AND customer_id = ?",
+                    tid, cid
+            );
+            jdbcTemplate.update(
+                    "DELETE FROM customer_credit_payments WHERE tenant_id = ? AND customer_id = ?",
+                    tid, cid
+            );
+            purged += jdbcTemplate.update(
+                    "DELETE FROM customers WHERE tenant_id = ? AND id = ?",
+                    tid, cid
+            );
+        }
+        log.info("Purged {} soft-deleted customer record(s) past 90-day retention.", purged);
+        return purged;
     }
 
     @Override
@@ -158,11 +403,11 @@ public class CustomerServiceImpl implements CustomerService {
     ) {
         UUID tenantId = SecurityUtils.currentTenantId();
         if (customerId != null) {
-            return loadCustomer(customerId, tenantId).getId();
+            return loadActiveCustomer(customerId, tenantId).getId();
         }
         String phone = customerPhone != null ? customerPhone.trim() : "";
         if (!phone.isEmpty()) {
-            var existing = customerRepository.findByTenantIdAndPhone(tenantId, phone);
+            var existing = customerRepository.findByTenantIdAndPhoneAndDeletedAtIsNull(tenantId, phone);
             if (existing.isPresent()) {
                 return existing.get().getId();
             }
@@ -174,7 +419,16 @@ public class CustomerServiceImpl implements CustomerService {
             Instant now = Instant.now();
             created.setCreatedAt(now);
             created.setUpdatedAt(now);
-            return Objects.requireNonNull(customerRepository.saveAndFlush(created).getId());
+            Customer saved = customerRepository.saveAndFlush(created);
+            recordRevision(
+                    tenantId,
+                    Objects.requireNonNull(saved.getId()),
+                    "CREATED",
+                    Map.of(),
+                    snapshotOf(saved),
+                    "Auto-registered customer from POS bill"
+            );
+            return Objects.requireNonNull(saved.getId());
         }
         return null;
     }
@@ -186,7 +440,7 @@ public class CustomerServiceImpl implements CustomerService {
             return;
         }
         UUID tenantId = SecurityUtils.currentTenantId();
-        Customer customer = loadCustomer(customerId, tenantId);
+        Customer customer = loadActiveCustomer(customerId, tenantId);
         BigDecimal nextBalance = customer.getCreditBalance().add(creditAmount).setScale(2, RoundingMode.HALF_UP);
         if (nextBalance.compareTo(customer.getCreditLimit()) > 0) {
             throw new BusinessRuleException(
@@ -208,7 +462,7 @@ public class CustomerServiceImpl implements CustomerService {
             return;
         }
         UUID tenantId = SecurityUtils.currentTenantId();
-        Customer customer = loadCustomer(customerId, tenantId);
+        Customer customer = loadActiveCustomer(customerId, tenantId);
         BigDecimal nextBalance = customer.getCreditBalance().subtract(refundCreditAmount).setScale(2, RoundingMode.HALF_UP);
         customer.setCreditBalance(nextBalance);
         customer.setUpdatedAt(Instant.now());
@@ -222,7 +476,7 @@ public class CustomerServiceImpl implements CustomerService {
             CustomerDtos.RecordCreditRepaymentRequest request
     ) {
         UUID tenantId = SecurityUtils.currentTenantId();
-        Customer customer = loadCustomer(customerId, tenantId);
+        Customer customer = loadActiveCustomer(customerId, tenantId);
         String mode = request.paymentMode().trim().toUpperCase(Locale.ROOT);
         if (!REPAYMENT_MODES.contains(mode)) {
             throw new BusinessRuleException("INVALID_PAYMENT_MODE", "Credit repayment mode must be CASH, QR_DIGITAL, or CARD.");
@@ -275,7 +529,7 @@ public class CustomerServiceImpl implements CustomerService {
     @Transactional(readOnly = true)
     public List<CustomerDtos.CustomerCreditPaymentDto> listRepayments(Long customerId) {
         UUID tenantId = SecurityUtils.currentTenantId();
-        Customer customer = loadCustomer(customerId, tenantId);
+        Customer customer = loadCustomerIncludingDeleted(customerId, tenantId);
         return paymentRepository.findByTenantIdAndCustomerIdOrderByCreatedAtDesc(tenantId, customerId)
                 .stream()
                 .map(p -> toPaymentDto(p, customer.getName()))
@@ -292,6 +546,326 @@ public class CustomerServiceImpl implements CustomerService {
             Instant end
     ) {
         return paymentRepository.sumCashRepaymentsForTerminalBetween(tenantId, terminalId, terminalCode, start, end);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CustomerDtos.RefillAlertDto> listRefillAlerts(int windowDays, int overdueDays) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        TenantDtos.StoreSettingsDto storeSettings = tenantService.getStoreSettings();
+        int clampedWindow = Math.max(0, Math.min(windowDays, 30));
+        int clampedOverdue = Math.max(0, Math.min(overdueDays, 30));
+        LocalDate today = LocalDate.now();
+        LocalDate fromDate = today.minusDays(clampedOverdue);
+        LocalDate toDate = today.plusDays(clampedWindow);
+
+        List<CustomerDtos.RefillAlertDto> alerts = new ArrayList<>();
+        jdbcTemplate.query(
+                """
+                SELECT sbi.id AS bill_item_id,
+                       sb.id AS bill_id,
+                       COALESCE(sb.invoice_number, CONCAT('#', sb.id)) AS invoice_number,
+                       COALESCE(sb.finalized_at, sb.created_at) AS sale_ts,
+                       sb.customer_id,
+                       COALESCE(NULLIF(c.name, ''), sb.customer_name) AS resolved_customer_name,
+                       COALESCE(NULLIF(c.phone, ''), sb.customer_phone) AS resolved_customer_phone,
+                       sbi.item_id,
+                       sbi.item_brand_name,
+                       sbi.quantity,
+                       sbi.sell_unit_mode,
+                       sbi.units_per_pack,
+                       sbi.base_units_deducted,
+                       sbi.course_days,
+                       sbi.expected_refill_date,
+                       sbi.last_reminded_at
+                FROM sales_bill_items sbi
+                JOIN sales_bills sb ON sb.id = sbi.bill_id AND sb.tenant_id = sbi.tenant_id
+                LEFT JOIN customers c ON c.id = sb.customer_id AND c.tenant_id = sb.tenant_id
+                WHERE sbi.tenant_id = ?
+                  AND sb.status = 'FINALIZED'
+                  AND sbi.expected_refill_date IS NOT NULL
+                  AND sbi.expected_refill_date BETWEEN ? AND ?
+                  AND (sb.customer_id IS NULL OR c.deleted_at IS NULL)
+                  AND COALESCE(NULLIF(c.phone, ''), NULLIF(sb.customer_phone, '')) IS NOT NULL
+                ORDER BY sbi.expected_refill_date ASC, sb.id DESC
+                """,
+                rs -> {
+                    LocalDate refillDate = rs.getDate("expected_refill_date").toLocalDate();
+                    long daysUntilDue = ChronoUnit.DAYS.between(today, refillDate);
+                    Timestamp saleTs = rs.getTimestamp("sale_ts");
+                    LocalDate saleDate = saleTs != null
+                            ? saleTs.toInstant().atZone(ZoneOffset.UTC).toLocalDate()
+                            : today;
+                    Timestamp remindedTs = rs.getTimestamp("last_reminded_at");
+                    Instant lastRemindedAt = remindedTs != null ? remindedTs.toInstant() : null;
+                    boolean remindedToday = lastRemindedAt != null
+                            && lastRemindedAt.atZone(java.time.ZoneId.systemDefault()).toLocalDate().equals(today);
+
+                    long cidVal = rs.getLong("customer_id");
+                    Long customerId = rs.wasNull() ? null : cidVal;
+                    String customerName = rs.getString("resolved_customer_name");
+                    String customerPhone = rs.getString("resolved_customer_phone");
+                    String medName = rs.getString("item_brand_name");
+                    int qty = rs.getInt("quantity");
+                    String sellMode = rs.getString("sell_unit_mode");
+                    String qtyDisplay = qty + ("PACK".equals(sellMode) ? " pack(s)" : " unit(s)");
+
+                    String msg = buildRefillTemplateMessage(
+                            customerName,
+                            storeSettings.storeName(),
+                            medName,
+                            daysUntilDue,
+                            refillDate
+                    );
+                    String waUrl = ManualWhatsappDeeplinkProvider.buildWhatsappUrl(
+                            customerPhone,
+                            storeSettings.phone(),
+                            msg
+                    );
+
+                    alerts.add(new CustomerDtos.RefillAlertDto(
+                            rs.getLong("bill_item_id"),
+                            rs.getLong("bill_id"),
+                            rs.getString("invoice_number"),
+                            saleDate,
+                            customerId,
+                            customerName,
+                            customerPhone,
+                            rs.getLong("item_id"),
+                            medName,
+                            qtyDisplay,
+                            rs.getInt("course_days"),
+                            refillDate,
+                            daysUntilDue,
+                            lastRemindedAt,
+                            remindedToday,
+                            msg,
+                            waUrl
+                    ));
+                },
+                tenantId,
+                Date.valueOf(fromDate),
+                Date.valueOf(toDate)
+        );
+        return alerts;
+    }
+
+    @Override
+    @Transactional
+    public CustomerDtos.RefillReminderResultDto recordRefillReminder(
+            Long billItemId,
+            CustomerDtos.@Nullable RecordRefillReminderRequest request
+    ) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        TenantDtos.StoreSettingsDto storeSettings = tenantService.getStoreSettings();
+
+        record LineRow(String customerName, String customerPhone, String medName, LocalDate expectedRefillDate) {}
+
+        List<LineRow> found = jdbcTemplate.query(
+                """
+                SELECT COALESCE(NULLIF(c.name, ''), sb.customer_name) AS customer_name,
+                       COALESCE(NULLIF(c.phone, ''), sb.customer_phone) AS customer_phone,
+                       sbi.item_brand_name,
+                       sbi.expected_refill_date
+                FROM sales_bill_items sbi
+                JOIN sales_bills sb ON sb.id = sbi.bill_id AND sb.tenant_id = sbi.tenant_id
+                LEFT JOIN customers c ON c.id = sb.customer_id AND c.tenant_id = sb.tenant_id
+                WHERE sbi.id = ? AND sbi.tenant_id = ?
+                """,
+                (rs, rowNum) -> {
+                    Date d = rs.getDate("expected_refill_date");
+                    return new LineRow(
+                            rs.getString("customer_name"),
+                            rs.getString("customer_phone"),
+                            rs.getString("item_brand_name"),
+                            d != null ? d.toLocalDate() : LocalDate.now()
+                    );
+                },
+                billItemId,
+                tenantId
+        );
+        if (found.isEmpty()) {
+            throw new NotFoundException("Dispensed bill item not found: " + billItemId);
+        }
+
+        LineRow line = found.getFirst();
+        long daysUntilDue = ChronoUnit.DAYS.between(LocalDate.now(), line.expectedRefillDate());
+        String finalMessage = request != null && request.messageText() != null && !request.messageText().isBlank()
+                ? request.messageText().trim()
+                : buildRefillTemplateMessage(
+                        line.customerName(),
+                        storeSettings.storeName(),
+                        line.medName(),
+                        daysUntilDue,
+                        line.expectedRefillDate()
+                );
+
+        String requestedChannel = request != null && request.channel() != null && !request.channel().isBlank()
+                ? request.channel().trim().toUpperCase(Locale.ROOT)
+                : RefillNotificationProvider.RefillChannelType.MANUAL_WHATSAPP_DEEPLINK.name();
+
+        RefillNotificationProvider provider = refillProviders.stream()
+                .filter(p -> p.channelType().name().equals(requestedChannel))
+                .findFirst()
+                .orElseGet(() -> refillProviders.stream()
+                        .filter(p -> p.channelType() == RefillNotificationProvider.RefillChannelType.MANUAL_WHATSAPP_DEEPLINK)
+                        .findFirst()
+                        .orElseThrow());
+
+        RefillNotificationProvider.NotificationDispatchResult dispatch = provider.dispatchReminder(
+                tenantId,
+                storeSettings.autoRefillRemindersEnabled(),
+                line.customerPhone(),
+                storeSettings.phone(),
+                finalMessage
+        );
+
+        Instant now = Instant.now();
+        jdbcTemplate.update(
+                "UPDATE sales_bill_items SET last_reminded_at = ? WHERE id = ? AND tenant_id = ?",
+                Timestamp.from(now),
+                billItemId,
+                tenantId
+        );
+
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.REFILL_REMINDER_LOGGED,
+                "SalesBillItem",
+                String.valueOf(billItemId),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Logged refill reminder via " + dispatch.channelCode() + " for " + line.customerName() + " (" + line.medName() + ")",
+                null,
+                Map.of("billItemId", billItemId, "channel", dispatch.channelCode(), "status", dispatch.status())
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "REFILL_REMINDER_LOGGED"));
+
+        return new CustomerDtos.RefillReminderResultDto(
+                billItemId,
+                dispatch.channelCode(),
+                dispatch.status(),
+                now,
+                dispatch.actionUrl(),
+                finalMessage
+        );
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CustomerDtos.RefillChannelDto> listRefillChannels() {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        boolean autoEnabled = tenantService.getStoreSettings().autoRefillRemindersEnabled();
+        return refillProviders.stream()
+                .sorted(Comparator.comparing(p -> p.channelType().ordinal()))
+                .map(p -> new CustomerDtos.RefillChannelDto(
+                        p.channelType().name(),
+                        p.displayName(),
+                        p.isAvailable(tenantId, autoEnabled),
+                        p.isAutomated(),
+                        p.statusLabel(tenantId, autoEnabled),
+                        p.description()
+                ))
+                .toList();
+    }
+
+    private String buildRefillTemplateMessage(
+            String customerName,
+            String storeName,
+            String medicineList,
+            long daysUntilDue,
+            LocalDate refillDate
+    ) {
+        String resolvedCustomer = customerName.isBlank() ? "Valued Patient" : customerName;
+        String durationPhrase = daysUntilDue > 0
+                ? "will finish in " + daysUntilDue + " day(s) (on " + refillDate + ")"
+                : (daysUntilDue == 0
+                    ? "is finishing today (" + refillDate + ")"
+                    : "finished " + Math.abs(daysUntilDue) + " day(s) ago (due " + refillDate + ")");
+        return "Namaste " + resolvedCustomer + " ji, gentle reminder from " + storeName
+                + ": your " + medicineList + " course " + durationPhrase
+                + ". Please let us know if you would like us to keep your refill packed and ready for pickup or delivery. Thank you!";
+    }
+
+    private void recordRevision(
+            UUID tenantId,
+            Long customerId,
+            String actionType,
+            Map<String, Object> previousSnapshot,
+            @Nullable Map<String, Object> newSnapshot,
+            String summary
+    ) {
+        AuthenticatedUser actor = SecurityUtils.currentUser();
+        CustomerRevisionHistory rev = new CustomerRevisionHistory();
+        rev.setTenantId(tenantId);
+        rev.setCustomerId(customerId);
+        rev.setActionType(actionType);
+        rev.setChangedByUserId(actor.id() > 0 ? actor.id() : null);
+        rev.setChangedByUsername(actor.username());
+        rev.setPreviousSnapshotJson(toJson(previousSnapshot));
+        rev.setNewSnapshotJson(newSnapshot != null ? toJson(newSnapshot) : null);
+        rev.setChangeSummary(summary);
+        rev.setChangedAt(Instant.now());
+        revisionRepository.save(rev);
+    }
+
+    private Map<String, Object> snapshotOf(Customer c) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("name", c.getName());
+        snap.put("phone", c.getPhone());
+        snap.put("address", c.getAddress());
+        snap.put("creditLimit", c.getCreditLimit().setScale(2, RoundingMode.HALF_UP).toPlainString());
+        snap.put("chronicNotes", c.getChronicNotes());
+        snap.put("active", c.isActive());
+        snap.put("deletedAt", c.getDeletedAt() != null ? c.getDeletedAt().toString() : "");
+        return snap;
+    }
+
+    private List<CustomerDtos.CustomerFieldDiffDto> computeFieldDiffs(
+            Map<String, Object> before,
+            Map<String, Object> after
+    ) {
+        record FieldSpec(String key, String label) {}
+        List<FieldSpec> tracked = List.of(
+                new FieldSpec("name", "Name"),
+                new FieldSpec("phone", "Phone"),
+                new FieldSpec("address", "Address"),
+                new FieldSpec("creditLimit", "Credit Limit"),
+                new FieldSpec("chronicNotes", "Chronic Notes")
+        );
+        List<CustomerDtos.CustomerFieldDiffDto> diffs = new ArrayList<>();
+        for (FieldSpec spec : tracked) {
+            String oldVal = String.valueOf(before.getOrDefault(spec.key(), ""));
+            String newVal = String.valueOf(after.getOrDefault(spec.key(), ""));
+            if (!Objects.equals(oldVal, newVal)) {
+                diffs.add(new CustomerDtos.CustomerFieldDiffDto(
+                        spec.key(),
+                        spec.label(),
+                        oldVal.isEmpty() ? "—" : oldVal,
+                        newVal.isEmpty() ? "—" : newVal
+                ));
+            }
+        }
+        return diffs;
+    }
+
+    private String toJson(Map<String, Object> map) {
+        try {
+            return objectMapper.writeValueAsString(map);
+        } catch (Exception ex) {
+            return "{}";
+        }
+    }
+
+    private Map<String, Object> parseJsonMap(@Nullable String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<LinkedHashMap<String, Object>>() {});
+        } catch (Exception ex) {
+            return Map.of();
+        }
     }
 
     private Map<Long, Instant> loadLastActivityByCustomer(UUID tenantId) {
@@ -327,7 +901,12 @@ public class CustomerServiceImpl implements CustomerService {
         };
     }
 
-    private Customer loadCustomer(Long id, UUID tenantId) {
+    private Customer loadActiveCustomer(Long id, UUID tenantId) {
+        return customerRepository.findByIdAndTenantIdAndDeletedAtIsNull(id, tenantId)
+                .orElseThrow(() -> new NotFoundException("Active customer not found: " + id));
+    }
+
+    private Customer loadCustomerIncludingDeleted(Long id, UUID tenantId) {
         return customerRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> new NotFoundException("Customer not found: " + id));
     }
@@ -343,6 +922,10 @@ public class CustomerServiceImpl implements CustomerService {
     }
 
     private CustomerDtos.CustomerDto toDto(Customer c, @Nullable Instant lastTransactionAt) {
+        Long daysUntilPurge = null;
+        if (c.getPurgeAfter() != null) {
+            daysUntilPurge = Math.max(0L, ChronoUnit.DAYS.between(Instant.now(), c.getPurgeAfter()));
+        }
         return new CustomerDtos.CustomerDto(
                 Objects.requireNonNull(c.getId()),
                 c.getName(),
@@ -354,7 +937,12 @@ public class CustomerServiceImpl implements CustomerService {
                 c.isActive(),
                 c.getCreatedAt(),
                 c.getUpdatedAt(),
-                lastTransactionAt
+                lastTransactionAt,
+                c.getDeletedAt(),
+                c.getPurgeAfter(),
+                c.getDeletedByUsername(),
+                c.getDeletionReason(),
+                daysUntilPurge
         );
     }
 

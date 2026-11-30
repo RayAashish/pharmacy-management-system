@@ -73,7 +73,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     calendarMode: storeSettings.calendarMode,
     fiscalYearCode: storeSettings.fiscalYearCode,
     currencySymbol: storeSettings.currencySymbol,
+    autoRefillRemindersEnabled: storeSettings.autoRefillRemindersEnabled ?? false,
   });
+
+  const [showProfileConfirmModal, setShowProfileConfirmModal] = useState(false);
+  const [profileConfirmPassword, setProfileConfirmPassword] = useState('');
+  const [profileConfirmError, setProfileConfirmError] = useState<string | null>(null);
 
   const [backups, setBackups] = useState<BackupOverviewDto | null>(null);
   const [terminals, setTerminals] = useState<TerminalDto[]>([]);
@@ -170,22 +175,40 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     });
   }, [loadAdminData]);
 
-  const handleSaveSettings = async (e: React.FormEvent) => {
+  const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
+    setFeedback(null);
+    setProfileConfirmPassword('');
+    setProfileConfirmError(null);
+    setShowProfileConfirmModal(true);
+  };
+
+  const handleConfirmProfileSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profileConfirmPassword.trim()) {
+      setProfileConfirmError('Enter your current Admin password to confirm changes.');
+      return;
+    }
     setSavingSettings(true);
+    setProfileConfirmError(null);
     setFeedback(null);
     try {
-      const updated = await pharmaApi.updateSettings(form);
+      await pharmaApi.verifyCredentials({ password: profileConfirmPassword });
+      const updated = await pharmaApi.updateSettings({
+        ...form,
+        currentPassword: profileConfirmPassword,
+      });
       onSettingsUpdated(updated);
+      setShowProfileConfirmModal(false);
+      setProfileConfirmPassword('');
       setFeedback({
         kind: 'success',
-        text: `Updated white-label store profile for "${updated.storeName}".`,
+        text: `Updated white-label store profile for "${updated.storeName}" (password verified & audit logged).`,
       });
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to update store settings',
-      });
+      setProfileConfirmError(
+        err instanceof ApiError ? err.message : 'Password verification failed or store profile update rejected.'
+      );
     } finally {
       setSavingSettings(false);
     }
@@ -754,6 +777,27 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                   className="w-full px-2 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
                 />
               </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="flex items-start gap-2.5 p-2.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.autoRefillRemindersEnabled)}
+                  onChange={(e) =>
+                    setForm({ ...form, autoRefillRemindersEnabled: e.target.checked })
+                  }
+                  className="mt-0.5 rounded border-[#CBD5E1] text-[#0F766E] focus:ring-[#0F766E]"
+                />
+                <span>
+                  <span className="block font-medium text-[#0F172A]">
+                    Automated Refill Alerts (Scheduled Dispatch Readiness)
+                  </span>
+                  <span className="block text-[11px] text-[#64748B]">
+                    Pre-compute 3-day refill queue daily; one-click WhatsApp links remain active anytime.
+                  </span>
+                </span>
+              </label>
             </div>
 
             <div className="sm:col-span-2">
@@ -1612,6 +1656,82 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 className="px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
               >
                 {resettingCredentials ? 'Resetting...' : 'Verify & Reset Credentials'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Password-Protected Store & Receipt Profile Confirmation Modal */}
+      {showProfileConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmProfileSave}
+            className="bg-white border border-[#E2E8F0] rounded-lg max-w-md w-full overflow-hidden shadow-lg"
+          >
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#0F766E]" />
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0F172A]">
+                    Confirm Admin Password
+                  </h3>
+                  <p className="text-[11px] text-[#64748B]">
+                    Store profile, tax license & receipt footer changes are security audit logged.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProfileConfirmModal(false)}
+                className="text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              {profileConfirmError && (
+                <div className="p-2.5 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] font-medium">
+                  {profileConfirmError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-medium text-[#334155] mb-1">
+                  Current Admin Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={profileConfirmPassword}
+                  onChange={(e) => setProfileConfirmPassword(e.target.value)}
+                  placeholder="Enter your current Admin password"
+                  className="w-full px-2.5 py-2 border border-[#CBD5E1] rounded focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowProfileConfirmModal(false);
+                  setProfileConfirmPassword('');
+                  setProfileConfirmError(null);
+                }}
+                className="px-3 py-1.5 rounded border border-[#CBD5E1] bg-white text-xs font-medium text-[#334155] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{savingSettings ? 'Verifying & Saving...' : 'Verify & Save Store Profile'}</span>
               </button>
             </div>
           </form>

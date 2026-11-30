@@ -41,6 +41,11 @@ public class CatalogController {
         return catalogService.searchMedicines(q, dosageForm, schedule, includeInactive);
     }
 
+    @GetMapping("/salts")
+    public List<CatalogDtos.SaltComponentDto> listDistinctSalts() {
+        return catalogService.listDistinctSalts();
+    }
+
     @GetMapping("/{id}")
     public CatalogDtos.MedicineItemDto get(@PathVariable Long id) {
         return catalogService.getMedicine(id);

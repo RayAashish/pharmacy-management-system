@@ -34,8 +34,19 @@ public final class BillingDtos {
             @Nullable Long requestedBatchId,
             @NotNull SellUnitMode sellUnitMode,
             @Min(1) int quantity,
-            @Nullable @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal discountPercent
-    ) {}
+            @Nullable @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal discountPercent,
+            @Nullable @Min(1) Integer courseDays
+    ) {
+        public BillLineRequest(
+                Long itemId,
+                @Nullable Long requestedBatchId,
+                SellUnitMode sellUnitMode,
+                int quantity,
+                @Nullable BigDecimal discountPercent
+        ) {
+            this(itemId, requestedBatchId, sellUnitMode, quantity, discountPercent, null);
+        }
+    }
 
     public record PaymentSplitRequest(
             @NotNull PaymentMode paymentMode,
@@ -122,8 +133,48 @@ public final class BillingDtos {
             BigDecimal taxableAmount,
             BigDecimal taxRatePercent,
             BigDecimal taxAmount,
-            BigDecimal lineTotal
-    ) {}
+            BigDecimal lineTotal,
+            @Nullable Integer courseDays,
+            @Nullable LocalDate expectedRefillDate,
+            @Nullable Instant lastRemindedAt
+    ) {
+        public SalesBillItemDto(
+                Long id,
+                Long itemId,
+                @Nullable Long batchId,
+                @Nullable Long requestedBatchId,
+                String itemBrandName,
+                String itemGenericSalt,
+                DosageForm dosageForm,
+                UnitType unitType,
+                DrugSchedule drugSchedule,
+                @Nullable String batchNumber,
+                @Nullable LocalDate expiryDate,
+                SellUnitMode sellUnitMode,
+                int quantity,
+                int unitsPerPack,
+                long baseUnitsDeducted,
+                long returnedBaseUnits,
+                long remainingReturnableBaseUnits,
+                BigDecimal unitMrpPerPack,
+                BigDecimal lineGrossAmount,
+                BigDecimal discountPercent,
+                BigDecimal discountAmount,
+                BigDecimal taxableAmount,
+                BigDecimal taxRatePercent,
+                BigDecimal taxAmount,
+                BigDecimal lineTotal
+        ) {
+            this(
+                    id, itemId, batchId, requestedBatchId, itemBrandName, itemGenericSalt,
+                    dosageForm, unitType, drugSchedule, batchNumber, expiryDate, sellUnitMode,
+                    quantity, unitsPerPack, baseUnitsDeducted, returnedBaseUnits,
+                    remainingReturnableBaseUnits, unitMrpPerPack, lineGrossAmount,
+                    discountPercent, discountAmount, taxableAmount, taxRatePercent, taxAmount,
+                    lineTotal, null, null, null
+            );
+        }
+    }
 
     public record BillPaymentDto(
             Long id,

@@ -14,10 +14,10 @@ if [ -z "$JAVA_HOME_25" ] || [ ! -x "$JAVA_HOME_25/bin/jlink" ]; then
 fi
 echo "==> Using OpenJDK 25: $JAVA_HOME_25"
 
-echo "==> Building PharmaFlow production Spring Boot JAR..."
+echo "==> Building PharmaFlow production Spring Boot JAR (with Spring AOT)..."
 (
   cd "$BACKEND_DIR"
-  JAVA_HOME="$JAVA_HOME_25" ./mvnw clean package -DskipTests
+  JAVA_HOME="$JAVA_HOME_25" ./mvnw clean compile spring-boot:process-aot package -DskipTests
 )
 
 JAR_PATH="$(find "$BACKEND_DIR/target" -maxdepth 1 -name 'pharmaflow-*.jar' ! -name '*.original' | head -n 1)"
@@ -64,6 +64,57 @@ rm -rf "$MONOREPO_ROOT/frontend/src-tauri/target"/*/release/resources/jre 2>/dev
 chmod -R u+w "$JRE_DIR"
 cp "$JAR_PATH" "$RESOURCES_DIR/pharmaflow-backend.jar"
 
-echo "==> Stripped JRE summary:"
-du -sh "$JRE_DIR" "$RESOURCES_DIR/pharmaflow-backend.jar"
+COMPACT_FLAG=()
+if "$JRE_DIR/bin/java" -XX:+UseCompactObjectHeaders -version >/dev/null 2>&1; then
+  COMPACT_FLAG=(-XX:+UseCompactObjectHeaders)
+fi
+
+echo "==> Generating base Class Data Sharing (CDS) archives in jlink JRE..."
+"$JRE_DIR/bin/java" -XX:+UseSerialGC -Xshare:dump >/dev/null 2>&1 || true
+if [ ${#COMPACT_FLAG[@]} -gt 0 ]; then
+  "$JRE_DIR/bin/java" "${COMPACT_FLAG[@]}" -XX:+UseSerialGC -Xshare:dump >/dev/null 2>&1 || true
+fi
+
+echo "==> Generating AppCDS archive (pharmaflow.jsa) for fast low-RAM startup..."
+APPCDS_PATH="$RESOURCES_DIR/pharmaflow.jsa"
+rm -f "$APPCDS_PATH"
+
+TRAIN_DB_URL="${PHARMAFLOW_APPCDS_DB_URL:-}"
+TRAIN_DB_USER="${PHARMAFLOW_APPCDS_DB_USER:-${USER:-postgres}}"
+if [ -z "$TRAIN_DB_URL" ] && command -v pg_isready >/dev/null 2>&1; then
+  if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
+    TRAIN_DB_URL="jdbc:postgresql://127.0.0.1:5432/pharmaflow_test"
+  elif pg_isready -h 127.0.0.1 -p 15432 >/dev/null 2>&1; then
+    TRAIN_DB_URL="jdbc:postgresql://127.0.0.1:15432/pharmaflow"
+    TRAIN_DB_USER="pharmaflow"
+  fi
+fi
+
+if [ -n "$TRAIN_DB_URL" ]; then
+  "$JRE_DIR/bin/java" \
+    "${COMPACT_FLAG[@]}" \
+    -Xms128m -Xmx384m -XX:MaxMetaspaceSize=160m -Xss256k -XX:+UseSerialGC \
+    -XX:ArchiveClassesAtExit="$APPCDS_PATH" \
+    -Dspring.context.exit=onRefresh \
+    -Dspring.aot.enabled=true \
+    -Dspring.profiles.active=desktop \
+    -Dspring.flyway.enabled=false \
+    -Dspring.jpa.hibernate.ddl-auto=none \
+    -Dspring.datasource.url="$TRAIN_DB_URL" \
+    -Dspring.datasource.username="$TRAIN_DB_USER" \
+    -Dspring.datasource.password="" \
+    -jar "$RESOURCES_DIR/pharmaflow-backend.jar" >/dev/null 2>&1 || true
+fi
+
+if [ ! -s "$APPCDS_PATH" ]; then
+  echo "WARNING: Database-backed AppCDS training skipped/failed; generating baseline ArchiveClassesAtExit archive..."
+  "$JRE_DIR/bin/java" \
+    "${COMPACT_FLAG[@]}" \
+    -Xms128m -Xmx384m -XX:MaxMetaspaceSize=160m -Xss256k -XX:+UseSerialGC \
+    -XX:ArchiveClassesAtExit="$APPCDS_PATH" \
+    -version >/dev/null 2>&1 || true
+fi
+
+echo "==> Stripped JRE & AppCDS summary:"
+du -sh "$JRE_DIR" "$RESOURCES_DIR/pharmaflow-backend.jar" "$APPCDS_PATH"
 "$JRE_DIR/bin/java" -version

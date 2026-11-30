@@ -11,23 +11,44 @@ import com.raysi.pharmaflow.common.security.SecurityUtils;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
 public class CatalogServiceImpl implements CatalogService {
 
-    private final MedicineItemRepository medicineItemRepository;
+    private static final Pattern DOSE_SUFFIX = Pattern.compile(
+            "^(.+?)\\s+(\\d+(?:\\.\\d+)?\\s*(?:mg|mcg|g|gm|ml|iu|%|w/v|w/w))$",
+            Pattern.CASE_INSENSITIVE
+    );
 
-    public CatalogServiceImpl(MedicineItemRepository medicineItemRepository) {
+    private final MedicineItemRepository medicineItemRepository;
+    private final ObjectMapper objectMapper;
+
+    public CatalogServiceImpl(
+            MedicineItemRepository medicineItemRepository,
+            ObjectMapper objectMapper
+    ) {
         this.medicineItemRepository = medicineItemRepository;
+        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -81,14 +102,60 @@ public class CatalogServiceImpl implements CatalogService {
     @Override
     @Transactional(readOnly = true)
     public List<CatalogDtos.MedicineItemDto> findActiveByGenericSalt(String genericSalt) {
-        if (genericSalt.isBlank()) {
+        if (genericSalt.isBlank() || "N/A".equalsIgnoreCase(genericSalt.trim())) {
             return List.of();
         }
         UUID tenantId = SecurityUtils.currentTenantId();
         return medicineItemRepository
                 .findByTenantIdAndGenericSaltIgnoreCaseAndActiveTrueOrderByBrandNameAsc(tenantId, genericSalt.trim())
                 .stream()
+                .filter(m -> !m.isSaltNotApplicable())
                 .map(this::toDto)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CatalogDtos.MedicineItemDto> findEquivalentMedicines(Long itemId) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        MedicineItem source = medicineItemRepository.findByIdAndTenantId(itemId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Medicine item not found: " + itemId));
+
+        if (source.isSaltNotApplicable() || "N/A".equalsIgnoreCase(source.getGenericSalt().trim())) {
+            return List.of();
+        }
+
+        CatalogDtos.MedicineItemDto sourceDto = toDto(source);
+        Set<String> targetSignature = canonicalSaltSignature(sourceDto);
+        if (targetSignature.isEmpty()) {
+            return List.of();
+        }
+
+        return medicineItemRepository.findByTenantIdAndActiveTrueOrderByBrandNameAsc(tenantId).stream()
+                .filter(m -> !Objects.equals(m.getId(), itemId) && !m.isSaltNotApplicable())
+                .map(this::toDto)
+                .filter(candidate -> canonicalSaltSignature(candidate).equals(targetSignature))
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CatalogDtos.SaltComponentDto> listDistinctSalts() {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        Map<String, CatalogDtos.SaltComponentDto> unique = new LinkedHashMap<>();
+        for (MedicineItem item : medicineItemRepository.findByTenantIdAndActiveTrueOrderByBrandNameAsc(tenantId)) {
+            if (item.isSaltNotApplicable()) {
+                continue;
+            }
+            for (CatalogDtos.SaltComponentDto sc : deserializeSaltComponents(item.getSaltComponentsJson(), item.getGenericSalt())) {
+                String key = (sc.saltName().trim() + "|" + (sc.strength() != null ? sc.strength().trim() : ""))
+                        .toLowerCase(Locale.ROOT);
+                unique.putIfAbsent(key, sc);
+            }
+        }
+        return unique.values().stream()
+                .sorted(Comparator.comparing((CatalogDtos.SaltComponentDto s) -> s.saltName().toLowerCase(Locale.ROOT))
+                        .thenComparing(s -> s.strength() != null ? s.strength().toLowerCase(Locale.ROOT) : ""))
                 .toList();
     }
 
@@ -144,7 +211,7 @@ public class CatalogServiceImpl implements CatalogService {
         item.setSku(sku);
         item.setBarcode(barcode);
         item.setBrandName(req.brandName().trim());
-        item.setGenericSalt(req.genericSalt().trim());
+        resolveAndApplySalts(item, req);
         item.setManufacturer(req.manufacturer().trim());
         item.setDosageForm(req.dosageForm());
         item.setUnitType(req.unitType());
@@ -154,6 +221,116 @@ public class CatalogServiceImpl implements CatalogService {
         item.setDrugSchedule(req.drugSchedule());
         item.setReorderLevelBaseUnits(req.reorderLevelBaseUnits());
         item.setActive(req.active());
+        item.setDefaultCourseDays(req.defaultCourseDays());
+    }
+
+    private void resolveAndApplySalts(MedicineItem item, CatalogDtos.UpsertMedicineRequest req) {
+        String rawGeneric = req.genericSalt() != null ? req.genericSalt().trim() : "";
+        boolean explicitNa = Boolean.TRUE.equals(req.isSaltNotApplicable());
+        boolean textNa = "N/A".equalsIgnoreCase(rawGeneric) || "NA".equalsIgnoreCase(rawGeneric);
+
+        List<CatalogDtos.SaltComponentDto> cleanComponents = new ArrayList<>();
+        if (req.saltComponents() != null) {
+            for (CatalogDtos.SaltComponentDto sc : req.saltComponents()) {
+                if (sc.saltName() != null && !sc.saltName().isBlank()) {
+                    cleanComponents.add(new CatalogDtos.SaltComponentDto(
+                            sc.saltName().trim(),
+                            sc.strength() != null ? sc.strength().trim() : ""
+                    ));
+                }
+            }
+        }
+
+        if (explicitNa || (cleanComponents.isEmpty() && textNa)) {
+            item.setSaltNotApplicable(true);
+            item.setSaltComponentsJson("[]");
+            item.setGenericSalt("N/A");
+            return;
+        }
+
+        if (cleanComponents.isEmpty() && !rawGeneric.isEmpty()) {
+            cleanComponents.addAll(parseSaltString(rawGeneric));
+        }
+
+        if (cleanComponents.isEmpty()) {
+            throw new BusinessRuleException(
+                    "SALT_REQUIRED",
+                    "Specify at least one active generic salt or mark the item as Not Applicable (N/A)."
+            );
+        }
+
+        String canonical = cleanComponents.stream()
+                .map(c -> (c.strength() != null && !c.strength().isBlank())
+                        ? c.saltName() + " " + c.strength()
+                        : c.saltName())
+                .collect(Collectors.joining(" + "));
+        if (canonical.length() > 200) {
+            canonical = canonical.substring(0, 200);
+        }
+
+        item.setSaltNotApplicable(false);
+        item.setGenericSalt(canonical);
+        item.setSaltComponentsJson(serializeSaltComponents(cleanComponents));
+    }
+
+    private static List<CatalogDtos.SaltComponentDto> parseSaltString(String raw) {
+        List<CatalogDtos.SaltComponentDto> list = new ArrayList<>();
+        for (String token : raw.split("\\+")) {
+            String trimmed = token.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            Matcher m = DOSE_SUFFIX.matcher(trimmed);
+            if (m.matches()) {
+                list.add(new CatalogDtos.SaltComponentDto(m.group(1).trim(), m.group(2).trim()));
+            } else {
+                list.add(new CatalogDtos.SaltComponentDto(trimmed, ""));
+            }
+        }
+        return list;
+    }
+
+    public static Set<String> canonicalSaltSignature(CatalogDtos.MedicineItemDto dto) {
+        if (dto.isSaltNotApplicable() || "N/A".equalsIgnoreCase(dto.genericSalt().trim())) {
+            return Set.of();
+        }
+        List<CatalogDtos.SaltComponentDto> comps = !dto.saltComponents().isEmpty()
+                ? dto.saltComponents()
+                : parseSaltString(dto.genericSalt());
+        Set<String> sig = new TreeSet<>();
+        for (CatalogDtos.SaltComponentDto sc : comps) {
+            String combined = ((sc.saltName() != null ? sc.saltName() : "")
+                    + " " + (sc.strength() != null ? sc.strength() : ""))
+                    .trim()
+                    .replaceAll("\\s+", " ")
+                    .toLowerCase(Locale.ROOT);
+            if (!combined.isEmpty() && !"n/a".equals(combined)) {
+                sig.add(combined);
+            }
+        }
+        return sig;
+    }
+
+    private String serializeSaltComponents(List<CatalogDtos.SaltComponentDto> components) {
+        try {
+            return objectMapper.writeValueAsString(components);
+        } catch (Exception ex) {
+            return "[]";
+        }
+    }
+
+    private List<CatalogDtos.SaltComponentDto> deserializeSaltComponents(@Nullable String json, String fallbackGenericSalt) {
+        if (json != null && !json.isBlank() && !"[]".equals(json.trim())) {
+            try {
+                return objectMapper.readValue(json, new TypeReference<List<CatalogDtos.SaltComponentDto>>() {});
+            } catch (Exception ignored) {
+                // Fall back to canonical genericSalt parsing
+            }
+        }
+        if (fallbackGenericSalt.isBlank() || "N/A".equalsIgnoreCase(fallbackGenericSalt.trim())) {
+            return List.of();
+        }
+        return parseSaltString(fallbackGenericSalt);
     }
 
     private @Nullable String normalizeBarcode(@Nullable String raw) {
@@ -164,6 +341,9 @@ public class CatalogServiceImpl implements CatalogService {
     }
 
     private CatalogDtos.MedicineItemDto toDto(MedicineItem m) {
+        List<CatalogDtos.SaltComponentDto> comps = m.isSaltNotApplicable()
+                ? List.of()
+                : deserializeSaltComponents(m.getSaltComponentsJson(), m.getGenericSalt());
         return new CatalogDtos.MedicineItemDto(
                 m.getId() != null ? m.getId() : 0L,
                 m.getSku(),
@@ -179,7 +359,10 @@ public class CatalogServiceImpl implements CatalogService {
                 m.getDrugSchedule(),
                 m.getReorderLevelBaseUnits(),
                 m.isActive(),
-                m.getUpdatedAt()
+                m.getUpdatedAt(),
+                comps,
+                m.isSaltNotApplicable(),
+                m.getDefaultCourseDays()
         );
     }
 }

@@ -19,6 +19,7 @@ import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
 
@@ -111,6 +112,15 @@ public class SalesBillItem {
     @Column(name = "line_total", nullable = false, precision = 12, scale = 2)
     private BigDecimal lineTotal = BigDecimal.ZERO;
 
+    @Column(name = "course_days")
+    private @Nullable Integer courseDays;
+
+    @Column(name = "expected_refill_date")
+    private @Nullable LocalDate expectedRefillDate;
+
+    @Column(name = "last_reminded_at")
+    private @Nullable Instant lastRemindedAt;
+
     public SalesBillItem() {}
 
     public @Nullable Long getId() { return id; }
@@ -164,4 +174,10 @@ public class SalesBillItem {
     public void setTaxAmount(BigDecimal taxAmount) { this.taxAmount = taxAmount; }
     public BigDecimal getLineTotal() { return lineTotal; }
     public void setLineTotal(BigDecimal lineTotal) { this.lineTotal = lineTotal; }
+    public @Nullable Integer getCourseDays() { return courseDays; }
+    public void setCourseDays(@Nullable Integer courseDays) { this.courseDays = courseDays; }
+    public @Nullable LocalDate getExpectedRefillDate() { return expectedRefillDate; }
+    public void setExpectedRefillDate(@Nullable LocalDate expectedRefillDate) { this.expectedRefillDate = expectedRefillDate; }
+    public @Nullable Instant getLastRemindedAt() { return lastRemindedAt; }
+    public void setLastRemindedAt(@Nullable Instant lastRemindedAt) { this.lastRemindedAt = lastRemindedAt; }
 }

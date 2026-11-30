@@ -183,8 +183,8 @@ export class HttpApiClient implements ApiClient {
     return this.request<T>('PATCH', path, body);
   }
 
-  async delete(path: string): Promise<void> {
-    await this.request<void>('DELETE', path);
+  delete<T = void>(path: string, body?: unknown): Promise<T> {
+    return this.request<T>('DELETE', path, body);
   }
 
   async downloadBlob(path: string, fallbackFilename: string): Promise<void> {

@@ -28,6 +28,10 @@ public interface CatalogService {
 
     List<CatalogDtos.MedicineItemDto> findActiveByGenericSalt(String genericSalt);
 
+    List<CatalogDtos.MedicineItemDto> findEquivalentMedicines(Long itemId);
+
+    List<CatalogDtos.SaltComponentDto> listDistinctSalts();
+
     CatalogDtos.MedicineItemDto createMedicine(CatalogDtos.UpsertMedicineRequest request);
 
     CatalogDtos.MedicineItemDto updateMedicine(Long id, CatalogDtos.UpsertMedicineRequest request);

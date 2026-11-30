@@ -134,8 +134,35 @@ public final class TenantDtos {
             CalendarMode calendarMode,
             String fiscalYearCode,
             String currencySymbol,
-            Instant updatedAt
-    ) {}
+            Instant updatedAt,
+            boolean autoRefillRemindersEnabled
+    ) {
+        public StoreSettingsDto(
+                UUID tenantId,
+                String tenantSlug,
+                String storeName,
+                String legalName,
+                String tagline,
+                String logoUrl,
+                String licenseNumber,
+                String taxRegistrationNo,
+                String address,
+                String phone,
+                String email,
+                String receiptFooter,
+                PaperSize receiptPaperSize,
+                CalendarMode calendarMode,
+                String fiscalYearCode,
+                String currencySymbol,
+                Instant updatedAt
+        ) {
+            this(
+                    tenantId, tenantSlug, storeName, legalName, tagline, logoUrl, licenseNumber,
+                    taxRegistrationNo, address, phone, email, receiptFooter, receiptPaperSize,
+                    calendarMode, fiscalYearCode, currencySymbol, updatedAt, false
+            );
+        }
+    }
 
     public record UpdateStoreSettingsRequest(
             @NotBlank @Size(max = 160) String storeName,
@@ -151,8 +178,33 @@ public final class TenantDtos {
             @NotNull PaperSize receiptPaperSize,
             @NotNull CalendarMode calendarMode,
             @NotBlank @Size(max = 24) String fiscalYearCode,
-            @NotBlank @Size(max = 12) String currencySymbol
-    ) {}
+            @NotBlank @Size(max = 12) String currencySymbol,
+            @Nullable Boolean autoRefillRemindersEnabled,
+            @Nullable String currentPassword
+    ) {
+        public UpdateStoreSettingsRequest(
+                String storeName,
+                String legalName,
+                String tagline,
+                String logoUrl,
+                String licenseNumber,
+                String taxRegistrationNo,
+                String address,
+                String phone,
+                String email,
+                String receiptFooter,
+                PaperSize receiptPaperSize,
+                CalendarMode calendarMode,
+                String fiscalYearCode,
+                String currencySymbol
+        ) {
+            this(
+                    storeName, legalName, tagline, logoUrl, licenseNumber, taxRegistrationNo,
+                    address, phone, email, receiptFooter, receiptPaperSize, calendarMode,
+                    fiscalYearCode, currencySymbol, null, null
+            );
+        }
+    }
 
     public record CreateUserRequest(
             @NotBlank @Size(min = 3, max = 64) String username,

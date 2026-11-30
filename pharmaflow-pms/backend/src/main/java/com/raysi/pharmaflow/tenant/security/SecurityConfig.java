@@ -42,7 +42,7 @@ public class SecurityConfig {
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/v1/health").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/settings/public").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/settings/public", "/api/v1/tenant/settings/public").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/terminals/public").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/tenant/logo/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/verify-credentials").permitAll()
@@ -52,7 +52,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register-pharmacy").permitAll()
                         .requestMatchers("/actuator/health").permitAll()
                         .requestMatchers("/api/v1/platform/**").hasRole("SUPER_ADMIN")
-                        .requestMatchers(HttpMethod.PUT, "/api/v1/settings").hasRole("ADMIN")
+                        .requestMatchers("/api/v1/insights/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/settings", "/api/v1/tenant/settings").hasRole("ADMIN")
                         .requestMatchers("/api/v1/users/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/backups/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/backups/*/download*").hasRole("ADMIN")

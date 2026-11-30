@@ -31,10 +31,15 @@ pharmaflow-pms/backups/*.json
 pharmaflow-pms/backups/*.dump
 pharmaflow-pms/backend/target/
 
+uploads/
+backend/uploads/
+
 # Tauri Desktop build artifacts & bundled runtimes
 src-tauri/target/
 src-tauri/gen/
 src-tauri/resources/jre/
 src-tauri/resources/*.jar
+src-tauri/resources/*.jsa
+*.jsa
 *.dmg
 *.app/

@@ -4,16 +4,22 @@ import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
 import { subscribeRealtime } from '../services/realtimeSync';
 import {
+  DosageForm,
+  DrugSchedule,
+  InsightsExpiryRiskBatch,
   InventoryItemSummaryDto,
   MedicineItemDto,
   PurchaseInvoiceDto,
   QuarantineStockLogDto,
+  SaltComponentDto,
   StoreSettingsDto,
   SupplierDto,
   SupplierReturnDto,
+  UnitType,
   UserRole,
 } from '../types';
 import { AiInvoiceScannerWorkbench } from './AiInvoiceScannerWorkbench';
+import { MultiSaltInput } from './MultiSaltInput';
 import { SupplierDebitNoteModal } from './SupplierDebitNoteModal';
 import { formatMoney, round2 } from '../utils/formatters';
 
@@ -43,6 +49,8 @@ interface SupplierReturnLineDraft {
 interface PurchaseEntryViewProps {
   storeSettings: StoreSettingsDto;
   userRole: UserRole;
+  pendingPrnBatch?: InsightsExpiryRiskBatch | null;
+  onClearPendingPrnBatch?: () => void;
 }
 
 let pRowSeq = 1;
@@ -60,6 +68,8 @@ const createEmptyRow = (): PurchaseRowDraft => ({
 export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   storeSettings,
   userRole,
+  pendingPrnBatch,
+  onClearPendingPrnBatch,
 }) => {
   const currency = storeSettings.currencySymbol || '$';
   const canWrite = userRole === 'ADMIN' || userRole === 'PHARMACIST';
@@ -93,6 +103,26 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const [newSupplierContact, setNewSupplierContact] = useState('');
   const [newSupplierPhone, setNewSupplierPhone] = useState('');
   const [newSupplierTax, setNewSupplierTax] = useState('');
+
+  const [showQuickMedModal, setShowQuickMedModal] = useState(false);
+  const [knownSalts, setKnownSalts] = useState<SaltComponentDto[]>([]);
+  const [savingQuickMed, setSavingQuickMed] = useState(false);
+  const [quickMedForm, setQuickMedForm] = useState({
+    sku: '',
+    barcode: '',
+    brandName: '',
+    manufacturer: '',
+    saltComponents: [{ saltName: '', strength: '' }] as SaltComponentDto[],
+    isSaltNotApplicable: false,
+    defaultCourseDays: '',
+    dosageForm: 'TABLET' as DosageForm,
+    unitType: 'STRIP' as UnitType,
+    unitsPerPack: 10,
+    hsnOrCategoryCode: 'HSN-3004',
+    taxRatePercent: 0,
+    drugSchedule: 'GENERAL' as DrugSchedule,
+    reorderLevelBaseUnits: 20,
+  });
 
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
@@ -136,6 +166,38 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
       void loadData({ silent: true });
     });
   }, [loadData]);
+
+  useEffect(() => {
+    if (!pendingPrnBatch || inventorySummary.length === 0) return;
+    setTab('returns');
+    if (pendingPrnBatch.lastSupplierId) {
+      setPrnSupplierId(pendingPrnBatch.lastSupplierId);
+    }
+    const summary = inventorySummary.find((s) => s.item.id === pendingPrnBatch.itemId);
+    const batch = summary?.batches.find((b) => b.id === pendingPrnBatch.batchId);
+    if (summary && batch && batch.baseUnitsAvailable > 0) {
+      setPrnLines((prev) => {
+        if (prev.some((l) => l.quarantineLogId === null && l.batchId === batch.id)) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            rowId: `prn-b-${batch.id}`,
+            label: `${summary.item.brandName} · Batch ${batch.batchNumber} (${batch.expiryStatus})`,
+            batchId: batch.id,
+            quarantineLogId: null,
+            baseUnitsReturned: batch.baseUnitsAvailable,
+            maxUnits: batch.baseUnitsAvailable,
+            purchaseRatePerPack: batch.purchaseRatePerPack,
+            unitsPerPack: batch.unitsPerPackSnapshot,
+            reason: `Near-expiry PRN return (Exp ${pendingPrnBatch.expiryDate})`,
+          },
+        ];
+      });
+    }
+    onClearPendingPrnBatch?.();
+  }, [pendingPrnBatch, inventorySummary, onClearPendingPrnBatch]);
 
   const catalogMap = useMemo(() => {
     const map = new Map<number, MedicineItemDto>();
@@ -236,6 +298,92 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         kind: 'error',
         text: err instanceof ApiError ? err.message : 'Failed to create supplier',
       });
+    }
+  };
+
+  const openQuickMedModal = () => {
+    void pharmaApi.listCatalogSalts().then(setKnownSalts).catch(() => {});
+    setQuickMedForm({
+      sku: '',
+      barcode: '',
+      brandName: '',
+      manufacturer: '',
+      saltComponents: [{ saltName: '', strength: '' }],
+      isSaltNotApplicable: false,
+      defaultCourseDays: '',
+      dosageForm: 'TABLET',
+      unitType: 'STRIP',
+      unitsPerPack: 10,
+      hsnOrCategoryCode: 'HSN-3004',
+      taxRatePercent: 0,
+      drugSchedule: 'GENERAL',
+      reorderLevelBaseUnits: 20,
+    });
+    setShowQuickMedModal(true);
+  };
+
+  const handleCreateQuickMedicine = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedSalts = quickMedForm.isSaltNotApplicable
+      ? []
+      : quickMedForm.saltComponents
+          .filter((s) => s.saltName.trim().length > 0)
+          .map((s) => ({ saltName: s.saltName.trim(), strength: s.strength.trim() }));
+    if (!quickMedForm.isSaltNotApplicable && cleanedSalts.length === 0) {
+      setFeedback({
+        kind: 'error',
+        text: 'Add at least one active salt or mark salt combination as N/A.',
+      });
+      return;
+    }
+    const canonicalSalt = quickMedForm.isSaltNotApplicable
+      ? 'N/A'
+      : cleanedSalts
+          .map((s) => (s.strength ? `${s.saltName} ${s.strength}` : s.saltName))
+          .join(' + ');
+
+    setSavingQuickMed(true);
+    try {
+      const created = await pharmaApi.createMedicine({
+        sku: quickMedForm.sku.trim(),
+        barcode: quickMedForm.barcode.trim() || null,
+        brandName: quickMedForm.brandName.trim(),
+        genericSalt: canonicalSalt,
+        saltComponents: cleanedSalts,
+        isSaltNotApplicable: quickMedForm.isSaltNotApplicable,
+        defaultCourseDays: quickMedForm.defaultCourseDays.trim()
+          ? Math.max(1, Number.parseInt(quickMedForm.defaultCourseDays, 10) || 1)
+          : null,
+        manufacturer: quickMedForm.manufacturer.trim(),
+        dosageForm: quickMedForm.dosageForm,
+        unitType: quickMedForm.unitType,
+        unitsPerPack: quickMedForm.unitsPerPack,
+        hsnOrCategoryCode: quickMedForm.hsnOrCategoryCode.trim() || 'HSN-3004',
+        taxRatePercent: quickMedForm.taxRatePercent,
+        drugSchedule: quickMedForm.drugSchedule,
+        reorderLevelBaseUnits: quickMedForm.reorderLevelBaseUnits,
+        active: true,
+      });
+      setCatalog((prev) => [created, ...prev]);
+      setRows((prev) => {
+        const emptyIdx = prev.findIndex((r) => r.itemId === '');
+        if (emptyIdx >= 0) {
+          return prev.map((r, i) => (i === emptyIdx ? { ...r, itemId: created.id } : r));
+        }
+        return [...prev, { ...createEmptyRow(), itemId: created.id }];
+      });
+      setShowQuickMedModal(false);
+      setFeedback({
+        kind: 'success',
+        text: `Added medicine "${created.brandName}" (${created.genericSalt}) to catalog and selected in purchase row.`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to create medicine',
+      });
+    } finally {
+      setSavingQuickMed(false);
     }
   };
 
@@ -415,14 +563,24 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
           </div>
 
           {canWrite && (
-            <button
-              type="button"
-              onClick={() => setShowSupplierModal(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#334155] cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5 text-[#0F766E]" />
-              <span>New Supplier</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={openQuickMedModal}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] text-xs font-medium text-[#0F766E] cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Quick Medicine</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSupplierModal(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#334155] cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span>New Supplier</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -1099,6 +1257,209 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
                   className="px-4 py-1.5 text-xs bg-[#0F766E] text-white rounded font-medium cursor-pointer"
                 >
                   Save Supplier
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Create Medicine Modal with Multi-Salt Builder */}
+      {showQuickMedModal && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-xl overflow-hidden shadow-lg max-h-[92vh] overflow-y-auto">
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Quick Create Medicine (Catalog + Multi-Salt)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowQuickMedModal(false)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4 text-[#64748B]" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateQuickMedicine} className="p-4 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">SKU Code *</label>
+                  <input
+                    type="text"
+                    required
+                    value={quickMedForm.sku}
+                    onChange={(e) => setQuickMedForm({ ...quickMedForm, sku: e.target.value })}
+                    placeholder="e.g. AMOX-625"
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Barcode</label>
+                  <input
+                    type="text"
+                    value={quickMedForm.barcode}
+                    onChange={(e) => setQuickMedForm({ ...quickMedForm, barcode: e.target.value })}
+                    placeholder="Optional EAN-13"
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Brand Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={quickMedForm.brandName}
+                    onChange={(e) =>
+                      setQuickMedForm({ ...quickMedForm, brandName: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Manufacturer *</label>
+                  <input
+                    type="text"
+                    required
+                    value={quickMedForm.manufacturer}
+                    onChange={(e) =>
+                      setQuickMedForm({ ...quickMedForm, manufacturer: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+
+              <MultiSaltInput
+                saltComponents={quickMedForm.saltComponents}
+                isNotApplicable={quickMedForm.isSaltNotApplicable}
+                suggestions={knownSalts}
+                onChange={(nextComponents, nextNotApplicable) =>
+                  setQuickMedForm({
+                    ...quickMedForm,
+                    saltComponents: nextComponents,
+                    isSaltNotApplicable: nextNotApplicable,
+                  })
+                }
+              />
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Dosage Form</label>
+                  <select
+                    value={quickMedForm.dosageForm}
+                    onChange={(e) =>
+                      setQuickMedForm({ ...quickMedForm, dosageForm: e.target.value as DosageForm })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    <option value="TABLET">Tablet</option>
+                    <option value="CAPSULE">Capsule</option>
+                    <option value="SYRUP">Syrup</option>
+                    <option value="INJECTION">Injection</option>
+                    <option value="SURGICAL">Surgical</option>
+                    <option value="OTC">OTC</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Pack Type</label>
+                  <select
+                    value={quickMedForm.unitType}
+                    onChange={(e) =>
+                      setQuickMedForm({ ...quickMedForm, unitType: e.target.value as UnitType })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    <option value="STRIP">Strip</option>
+                    <option value="BOTTLE">Bottle</option>
+                    <option value="BOX">Box</option>
+                    <option value="PIECE">Piece</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Units / Pack *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={quickMedForm.unitsPerPack}
+                    onChange={(e) =>
+                      setQuickMedForm({
+                        ...quickMedForm,
+                        unitsPerPack: Math.max(1, Number.parseInt(e.target.value, 10) || 1),
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Drug Schedule</label>
+                  <select
+                    value={quickMedForm.drugSchedule}
+                    onChange={(e) =>
+                      setQuickMedForm({
+                        ...quickMedForm,
+                        drugSchedule: e.target.value as DrugSchedule,
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    <option value="GENERAL">General</option>
+                    <option value="CONTROLLED_PSYCHOTROPIC">Controlled Psychotropic</option>
+                    <option value="CONTROLLED_NARCOTIC">Controlled Narcotic</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Tax Rate %</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={quickMedForm.taxRatePercent}
+                    onChange={(e) =>
+                      setQuickMedForm({
+                        ...quickMedForm,
+                        taxRatePercent: Number.parseFloat(e.target.value) || 0,
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Default Course Days</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    placeholder="e.g. 30"
+                    value={quickMedForm.defaultCourseDays}
+                    onChange={(e) =>
+                      setQuickMedForm({ ...quickMedForm, defaultCourseDays: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickMedModal(false)}
+                  className="px-3 py-1.5 border border-[#CBD5E1] rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingQuickMed}
+                  className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white rounded font-medium cursor-pointer"
+                >
+                  {savingQuickMed ? 'Saving...' : 'Save & Select Medicine'}
                 </button>
               </div>
             </form>

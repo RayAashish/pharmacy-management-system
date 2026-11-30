@@ -1,12 +1,19 @@
 spring:
+  threads:
+    virtual:
+      enabled: true
+  main:
+    lazy-initialization: true
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://127.0.0.1:15432/pharmaflow}
     username: ${SPRING_DATASOURCE_USERNAME:pharmaflow}
     password: ${SPRING_DATASOURCE_PASSWORD:}
     driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 16
+      maximum-pool-size: 5
       minimum-idle: 2
+      idle-timeout: 120000
+      connection-timeout: 5000
 
 logging:
   file:

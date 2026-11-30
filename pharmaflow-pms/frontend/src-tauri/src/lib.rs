@@ -235,6 +235,38 @@ fn find_backend_jar(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+fn find_appcds_archive(app: &AppHandle) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("resources/pharmaflow.jsa"));
+        candidates.push(res_dir.join("pharmaflow.jsa"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(macos_dir) = exe.parent() {
+            candidates.push(macos_dir.join("../Resources/resources/pharmaflow.jsa"));
+            candidates.push(macos_dir.join("../Resources/pharmaflow.jsa"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("src-tauri/resources/pharmaflow.jsa"));
+        candidates.push(cwd.join("resources/pharmaflow.jsa"));
+    }
+    candidates.into_iter().find(|p| {
+        p.is_file()
+            && fs::metadata(p).map(|m| m.len() > 1024).unwrap_or(false)
+    })
+}
+
+fn supports_compact_object_headers(java_bin: &Path) -> bool {
+    Command::new(java_bin)
+        .args(["-XX:+UseCompactObjectHeaders", "-version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 fn read_pg_running_port(pg_ctl: &Path, pgdata: &Path) -> Option<u16> {
     let ok = Command::new(pg_ctl)
         .arg("-D")
@@ -310,7 +342,9 @@ fn ensure_local_postgres(
 
     let pg_port = pick_available_port(15432)
         .ok_or_else(|| "Unable to allocate a free local TCP port for PostgreSQL".to_string())?;
-    let opts = format!("-p {pg_port}");
+    let opts = format!(
+        "-p {pg_port} -c shared_buffers=128MB -c work_mem=4MB -c maintenance_work_mem=32MB -c max_connections=30"
+    );
 
     let start_out = Command::new(&pg_ctl)
         .env("LC_ALL", "C")
@@ -557,20 +591,38 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
             .unwrap_or_else(|_| OpenOptions::new().create(true).append(true).open(&backend_log).unwrap());
 
         let jdbc_url = format!("jdbc:postgresql://127.0.0.1:{pg_port}/pharmaflow");
+        let mut jvm_args: Vec<String> = vec![
+            "-Xms128m".into(),
+            "-Xmx384m".into(),
+            "-XX:MaxMetaspaceSize=160m".into(),
+            "-Xss256k".into(),
+            "-XX:+UseSerialGC".into(),
+        ];
+        if supports_compact_object_headers(&java_bin) {
+            jvm_args.push("-XX:+UseCompactObjectHeaders".into());
+        }
+        if let Some(jsa_path) = find_appcds_archive(&app) {
+            jvm_args.push(format!(
+                "-XX:SharedArchiveFile={}",
+                jsa_path.to_string_lossy()
+            ));
+        }
+        jvm_args.extend([
+            "-Dspring.aot.enabled=true".into(),
+            "-Dspring.profiles.active=desktop".into(),
+            "-jar".into(),
+            jar_path.to_string_lossy().to_string(),
+            "--spring.profiles.active=desktop".into(),
+            format!("--server.port={http_port}"),
+            format!("--spring.datasource.url={jdbc_url}"),
+            "--spring.datasource.username=pharmaflow".into(),
+            "--spring.datasource.password=".into(),
+            format!("--pharmaflow.backup.local-dir={}", backups_dir.to_string_lossy()),
+            format!("--PHARMAFLOW_LOG_FILE={}", backend_log.to_string_lossy()),
+        ]);
+
         let spawn_res = Command::new(&java_bin)
-            .args([
-                "-Xms128m",
-                "-Xmx512m",
-                "-jar",
-                &jar_path.to_string_lossy(),
-                "--spring.profiles.active=desktop",
-                &format!("--server.port={http_port}"),
-                &format!("--spring.datasource.url={jdbc_url}"),
-                "--spring.datasource.username=pharmaflow",
-                "--spring.datasource.password=",
-                &format!("--pharmaflow.backup.local-dir={}", backups_dir.to_string_lossy()),
-                &format!("--PHARMAFLOW_LOG_FILE={}", backend_log.to_string_lossy()),
-            ])
+            .args(&jvm_args)
             .stdout(Stdio::from(log_file_out))
             .stderr(Stdio::from(log_file_err))
             .spawn();

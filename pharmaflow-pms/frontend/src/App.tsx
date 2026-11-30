@@ -7,6 +7,7 @@ import { PurchaseEntryView } from './components/PurchaseEntryView';
 import { InventoryView } from './components/InventoryView';
 import { SalesComplianceView } from './components/SalesComplianceView';
 import { CustomersView } from './components/CustomersView';
+import { InsightsView } from './components/InsightsView';
 import { AdminSettingsView } from './components/AdminSettingsView';
 import { PlatformAdminView } from './components/PlatformAdminView';
 import { ShiftZReportModal } from './components/ShiftZReportModal';
@@ -31,6 +32,7 @@ import {
   ActiveShiftStatusDto,
   BackupOverviewDto,
   HealthResponse,
+  InsightsExpiryRiskBatch,
   LoginResponse,
   StoreSettingsDto,
   TerminalDto,
@@ -64,6 +66,7 @@ export const App: React.FC = () => {
   const [shiftStatus, setShiftStatus] = useState<ActiveShiftStatusDto | null>(null);
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [pendingRefillCustomerId, setPendingRefillCustomerId] = useState<number | null>(null);
+  const [pendingPrnBatch, setPendingPrnBatch] = useState<InsightsExpiryRiskBatch | null>(null);
   const [desktopStatus, setDesktopStatus] = useState<DesktopRuntimeStatus | null>(null);
   const [showDesktopModal, setShowDesktopModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -575,7 +578,12 @@ export const App: React.FC = () => {
           />
         )}
         {user.role !== 'SUPER_ADMIN' && activeView === 'purchases' && (
-          <PurchaseEntryView storeSettings={storeSettings} userRole={user.role} />
+          <PurchaseEntryView
+            storeSettings={storeSettings}
+            userRole={user.role}
+            pendingPrnBatch={pendingPrnBatch}
+            onClearPendingPrnBatch={() => setPendingPrnBatch(null)}
+          />
         )}
         {user.role !== 'SUPER_ADMIN' && activeView === 'inventory' && (
           <InventoryView storeSettings={storeSettings} userRole={user.role} />
@@ -594,6 +602,16 @@ export const App: React.FC = () => {
               setPendingRefillCustomerId(custId);
               setActiveView('pos');
             }}
+          />
+        )}
+        {activeView === 'insights' && user.role === 'ADMIN' && (
+          <InsightsView
+            storeSettings={storeSettings}
+            onJumpToSupplierReturn={(batch) => {
+              setPendingPrnBatch(batch);
+              setActiveView('purchases');
+            }}
+            onJumpToCustomersRefills={() => setActiveView('customers')}
           />
         )}
         {activeView === 'settings' && user.role === 'ADMIN' && (

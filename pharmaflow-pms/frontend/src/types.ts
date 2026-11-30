@@ -19,6 +19,7 @@ export type AuditActionType =
   | 'STOCK_ADJUSTED'
   | 'PURCHASE_ADDED'
   | 'SETTINGS_UPDATED'
+  | 'STORE_PROFILE_UPDATED'
   | 'BACKUP_CREATED'
   | 'BACKUP_RESTORED'
   | 'TERMINAL_UPDATED'
@@ -26,6 +27,10 @@ export type AuditActionType =
   | 'QUARANTINE_LOGGED'
   | 'SUPPLIER_RETURN'
   | 'CUSTOMER_CREDIT_REPAYMENT'
+  | 'CUSTOMER_UPDATED'
+  | 'CUSTOMER_SOFT_DELETED'
+  | 'CUSTOMER_RESTORED'
+  | 'REFILL_REMINDER_LOGGED'
   | 'SHIFT_OPENED'
   | 'SHIFT_CLOSED'
   | 'AI_INVOICE_COMMITTED'
@@ -105,6 +110,7 @@ export interface StoreSettingsDto {
   fiscalYearCode: string;
   currencySymbol: string;
   updatedAt: string;
+  autoRefillRemindersEnabled?: boolean;
 }
 
 export interface SendOtpResponse {
@@ -217,6 +223,11 @@ export interface LoginResponse {
   storeSettings: StoreSettingsDto;
 }
 
+export interface SaltComponentDto {
+  saltName: string;
+  strength: string;
+}
+
 export interface MedicineItemDto {
   id: number;
   sku: string;
@@ -233,6 +244,9 @@ export interface MedicineItemDto {
   reorderLevelBaseUnits: number;
   active: boolean;
   updatedAt: string;
+  saltComponents?: SaltComponentDto[];
+  isSaltNotApplicable?: boolean;
+  defaultCourseDays?: number | null;
 }
 
 export interface UpsertMedicineRequest {
@@ -249,6 +263,9 @@ export interface UpsertMedicineRequest {
   drugSchedule: DrugSchedule;
   reorderLevelBaseUnits: number;
   active: boolean;
+  saltComponents?: SaltComponentDto[];
+  isSaltNotApplicable?: boolean;
+  defaultCourseDays?: number | null;
 }
 
 export interface StockBatchDto {
@@ -273,6 +290,7 @@ export interface PosSearchItemDto {
   formattedAvailable: string;
   nearExpiryWarning: boolean;
   validBatches: StockBatchDto[];
+  estimatedMarginPercent?: number | null;
 }
 
 export interface InventoryItemSummaryDto {
@@ -385,6 +403,8 @@ export interface SalesBillItemDto {
   taxRatePercent: number;
   taxAmount: number;
   lineTotal: number;
+  courseDays?: number | null;
+  expectedRefillDate?: string | null;
 }
 
 export interface BillPaymentDto {
@@ -543,6 +563,69 @@ export interface CustomerDto {
   createdAt: string;
   updatedAt: string;
   lastTransactionAt?: string | null;
+  deletedAt?: string | null;
+  purgeAfter?: string | null;
+  deletedByUsername?: string | null;
+  deletionReason?: string | null;
+  daysUntilPurge?: number | null;
+}
+
+export interface CustomerFieldDiffDto {
+  field: string;
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface CustomerRevisionDto {
+  id: number;
+  customerId: number;
+  actionType: 'CREATED' | 'UPDATED' | 'SOFT_DELETED' | 'RESTORED' | string;
+  changedByUserId: number | null;
+  changedByUsername: string;
+  previousSnapshot: Record<string, unknown>;
+  newSnapshot: Record<string, unknown> | null;
+  fieldDiffs: CustomerFieldDiffDto[];
+  changeSummary: string;
+  changedAt: string;
+}
+
+export interface RefillAlertDto {
+  billItemId: number;
+  billId: number;
+  invoiceNumber: string;
+  saleDate: string;
+  customerId: number | null;
+  customerName: string;
+  customerPhone: string;
+  itemId: number;
+  medicineName: string;
+  quantityDisplay: string;
+  courseDays: number;
+  expectedRefillDate: string;
+  daysUntilDue: number;
+  lastRemindedAt: string | null;
+  remindedToday: boolean;
+  defaultWhatsappMessage: string;
+  whatsappUrl: string | null;
+}
+
+export interface RefillReminderResultDto {
+  billItemId: number;
+  channel: string;
+  status: string;
+  remindedAt: string;
+  whatsappUrl: string | null;
+  message: string;
+}
+
+export interface RefillChannelDto {
+  channelCode: string;
+  displayName: string;
+  activeNow: boolean;
+  automated: boolean;
+  statusLabel: string;
+  description: string;
 }
 
 export interface CustomerCreditPaymentDto {
@@ -832,4 +915,141 @@ export interface ForgotPasswordVerifyOtpResponse {
   maskedEmail: string;
   recoveryToken: string;
   expiresAt: string;
+}
+
+export interface InsightsPaymentBreakdownRow {
+  paymentMode: string;
+  label: string;
+  grossSalesAmount: number;
+  refundAmount: number;
+  netAmount: number;
+  transactionCount: number;
+  sharePercent: number;
+}
+
+export interface InsightsDailyTrendPoint {
+  date: string;
+  revenue: number;
+  cogs: number;
+  netProfit: number;
+  invoiceCount: number;
+}
+
+export interface InsightsPeakHourBucket {
+  hour: number;
+  invoiceCount: number;
+  revenue: number;
+}
+
+export interface InsightsMarginOpportunity {
+  lowMarginItemId: number;
+  lowMarginBrand: string;
+  lowMarginPercent: number;
+  highMarginItemId: number;
+  highMarginBrand: string;
+  highMarginPercent: number;
+  marginGainPercent: number;
+  sharedGenericSalt: string;
+  highMarginAvailableUnits: number;
+}
+
+export interface InsightsExpiryRiskBucket {
+  bucketCode: string;
+  label: string;
+  batchCount: number;
+  unitsCount: number;
+  capitalLocked: number;
+}
+
+export interface InsightsExpiryRiskBatch {
+  batchId: number;
+  itemId: number;
+  brandName: string;
+  batchNumber: string;
+  expiryDate: string;
+  daysToExpiry: number;
+  baseUnitsAvailable: number;
+  unitPurchaseRate: number;
+  capitalLocked: number;
+  lastSupplierId: number | null;
+  lastSupplierName: string | null;
+}
+
+export interface InsightsDeadStockItem {
+  itemId: number;
+  brandName: string;
+  genericSalt: string;
+  baseUnitsAvailable: number;
+  capitalLocked: number;
+  lastSoldDate: string | null;
+  daysSinceLastSale: number;
+}
+
+export interface InsightsSmartReorderItem {
+  itemId: number;
+  brandName: string;
+  currentAvailableUnits: number;
+  reorderLevelUnits: number;
+  avgDailyUnitsSold30d: number;
+  recommendedOrderUnits: number;
+  estimatedDailyRevenueAtRisk: number;
+}
+
+export interface InsightsSupplierRateHike {
+  purchaseItemId: number;
+  invoiceId: number;
+  invoiceNumber: string;
+  invoiceDate: string;
+  supplierId: number;
+  supplierName: string;
+  itemId: number;
+  brandName: string;
+  previousRatePerPack: number;
+  newRatePerPack: number;
+  hikePercent: number;
+}
+
+export interface InsightsStaffLeakageRow {
+  username: string;
+  finalizedCount: number;
+  grossSalesTotal: number;
+  manualDiscountTotal: number;
+  voidedCount: number;
+  voidedAmountTotal: number;
+  cashReturnCount: number;
+  cashRefundTotal: number;
+}
+
+export interface InsightsOverviewDto {
+  fromDate: string;
+  toDate: string;
+  preset: string;
+  grossRevenue: number;
+  netRevenueExTax: number;
+  totalCogs: number;
+  grossProfit: number;
+  overallMarginPercent: number;
+  cashSalesNet: number;
+  cardSalesNet: number;
+  qrDigitalSalesNet: number;
+  creditIssued: number;
+  khataCashCollected: number;
+  khataDigitalCollected: number;
+  totalRefunds: number;
+  cashRefunds: number;
+  digitalRefunds: number;
+  netCashInHand: number;
+  bankDigitalSettlement: number;
+  paymentBreakdown: InsightsPaymentBreakdownRow[];
+  dailyTrend: InsightsDailyTrendPoint[];
+  peakHours: InsightsPeakHourBucket[];
+  highMarginOpportunities: InsightsMarginOpportunity[];
+  expiryBuckets: InsightsExpiryRiskBucket[];
+  totalCapitalAtExpiryRisk: number;
+  topExpiringBatches: InsightsExpiryRiskBatch[];
+  deadStockItems: InsightsDeadStockItem[];
+  smartReorderItems: InsightsSmartReorderItem[];
+  rateHikeAlerts: InsightsSupplierRateHike[];
+  staffLeakage: InsightsStaffLeakageRow[];
+  refillsDueCount: number;
 }

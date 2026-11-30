@@ -1,0 +1,773 @@
+package com.raysi.pharmaflow;
+
+import com.raysi.pharmaflow.customer.service.CustomerService;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class EnterpriseUpgradesV2IntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private CustomerService customerService;
+
+    @MockitoBean
+    private JavaMailSender mailSender;
+
+    @Test
+    void customerUpdateRevisionHistorySoftDeleteRestoreAndPurge() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String phone = "+977-98" + Math.abs(UUID.randomUUID().hashCode() % 100000000);
+
+        // 1. Create Customer
+        MvcResult createRes = mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Aarav Sharma",
+                                  "phone": "%s",
+                                  "address": "Biratnagar Ward 4",
+                                  "creditLimit": 5000.00,
+                                  "chronicNotes": "Hypertension stage 1"
+                                }
+                                """.formatted(phone)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long customerId = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("id").asLong();
+
+        // 2. Update Profile and verify immutable field diffs
+        mockMvc.perform(put("/api/v1/customers/" + customerId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Aarav Prasad Sharma",
+                                  "phone": "%s",
+                                  "address": "Biratnagar Ward 8",
+                                  "creditLimit": 8500.00,
+                                  "chronicNotes": "Hypertension + Type 2 Diabetes"
+                                }
+                                """.formatted(phone)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Aarav Prasad Sharma"))
+                .andExpect(jsonPath("$.creditLimit").value(8500.0));
+
+        MvcResult histRes = mockMvc.perform(get("/api/v1/customers/" + customerId + "/history")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode history = objectMapper.readTree(histRes.getResponse().getContentAsString());
+        assertThat(history.isArray()).isTrue();
+        assertThat(history.size()).isGreaterThanOrEqualTo(2);
+        boolean foundUpdateDiffs = false;
+        for (JsonNode rev : history) {
+            if ("UPDATED".equals(rev.get("actionType").asString())) {
+                String diffsStr = rev.get("fieldDiffs").toString();
+                if (diffsStr.contains("Aarav Sharma")
+                        && diffsStr.contains("Aarav Prasad Sharma")
+                        && diffsStr.contains("5000")
+                        && diffsStr.contains("8500")) {
+                    foundUpdateDiffs = true;
+                }
+            }
+        }
+        assertThat(foundUpdateDiffs).isTrue();
+
+        // 3. Give customer an open Khata credit balance via POS CREDIT bill
+        String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        long itemId = createTestMedicine(
+                adminToken,
+                "KHATA-" + suffix,
+                "KhataMed " + suffix,
+                false,
+                "[{\"saltName\":\"Metformin\",\"strength\":\"500mg\"}]",
+                null
+        );
+        long supplierId = createSupplier(adminToken, "Khata Supplier " + suffix);
+        recordPurchase(adminToken, supplierId, "K-INV-" + suffix, itemId, "KB-" + suffix,
+                LocalDate.now().plusMonths(12), 10, new BigDecimal("50.00"), new BigDecimal("100.00"));
+
+        mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": %d,
+                                  "customerName": "Aarav Prasad Sharma",
+                                  "customerPhone": "%s",
+                                  "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                  "payments": [{"paymentMode": "CREDIT_ACCOUNT", "amount": 100.00, "referenceNo": "KH"}]
+                                }
+                                """.formatted(customerId, phone, itemId)))
+                .andExpect(status().isCreated());
+
+        // 4. Attempting soft delete without adminOverride & reason must fail cleanly
+        mockMvc.perform(delete("/api/v1/customers/" + customerId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"\",\"adminOverride\":false}"))
+                .andExpect(status().is4xxClientError())
+                .andExpect(jsonPath("$.code").value("CUSTOMER_HAS_OPEN_CREDIT"));
+
+        // 5. Soft delete with Admin override & reason moves customer into 90-day vault
+        mockMvc.perform(delete("/api/v1/customers/" + customerId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Duplicate patient chart merged\",\"adminOverride\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deletedAt").isNotEmpty())
+                .andExpect(jsonPath("$.daysUntilPurge").isNumber());
+
+        // Active directory hides soft-deleted customer; deleted vault lists it
+        String activeBody = mockMvc.perform(get("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(activeBody).doesNotContain("Aarav Prasad Sharma");
+
+        String deletedBody = mockMvc.perform(get("/api/v1/customers/deleted")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(deletedBody).contains("Aarav Prasad Sharma");
+
+        // 6. Restore brings customer back to active directory
+        mockMvc.perform(post("/api/v1/customers/" + customerId + "/restore")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(true));
+
+        // 7. Create disposable 0-balance customer, soft-delete, backdate purge_after & run cleanup job
+        MvcResult dispRes = mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Expired Vault Patient %s",
+                                  "phone": "+977-9899%s",
+                                  "creditLimit": 1000.00
+                                }
+                                """.formatted(suffix, String.valueOf(Math.abs(suffix.hashCode()) % 99999))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long dispId = objectMapper.readTree(dispRes.getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(delete("/api/v1/customers/" + dispId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Purge test\",\"adminOverride\":false}"))
+                .andExpect(status().isOk());
+
+        jdbcTemplate.update(
+                "UPDATE customers SET purge_after = NOW() - INTERVAL '1 day' WHERE id = ?",
+                dispId
+        );
+        int purgedCount = customerService.purgeExpiredSoftDeletedCustomers();
+        assertThat(purgedCount).isGreaterThanOrEqualTo(1);
+        Integer remaining = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM customers WHERE id = ?",
+                Integer.class,
+                dispId
+        );
+        assertThat(remaining).isZero();
+    }
+
+    @Test
+    void multiSaltCombinationsNotApplicableAndCanonicalSubstitutes() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String sfx = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String salt1 = "AmoxTest" + sfx;
+        String salt2 = "ClavTest" + sfx;
+
+        long supplierId = createSupplier(adminToken, "Salt Supplier " + sfx);
+
+        // Brand A & Brand B have identical multi-salt components in swapped order
+        long brandA = createTestMedicine(
+                adminToken,
+                "SALT-A-" + sfx,
+                "BrandA-" + sfx,
+                false,
+                "[{\"saltName\":\"" + salt1 + "\",\"strength\":\"500mg\"},{\"saltName\":\"" + salt2 + "\",\"strength\":\"125mg\"}]",
+                null
+        );
+        long brandB = createTestMedicine(
+                adminToken,
+                "SALT-B-" + sfx,
+                "BrandB-" + sfx,
+                false,
+                "[{\"saltName\":\"" + salt2 + "\",\"strength\":\"125mg\"},{\"saltName\":\"" + salt1 + "\",\"strength\":\"500mg\"}]",
+                null
+        );
+
+        // Two N/A surgical items must NOT match each other as substitutes
+        long bandageA = createTestMedicine(adminToken, "SURG-A-" + sfx, "Crepe Bandage " + sfx, true, "[]", null);
+        long bandageB = createTestMedicine(adminToken, "SURG-B-" + sfx, "Cotton Gauze " + sfx, true, "[]", null);
+
+        // Stock Brand A with 40% profit margin, Brand B with 15% profit margin
+        recordPurchase(adminToken, supplierId, "SA-" + sfx, brandA, "BA-" + sfx, LocalDate.now().plusMonths(12),
+                5, new BigDecimal("60.00"), new BigDecimal("100.00"));
+        recordPurchase(adminToken, supplierId, "SB-" + sfx, brandB, "BB-" + sfx, LocalDate.now().plusMonths(12),
+                5, new BigDecimal("85.00"), new BigDecimal("100.00"));
+        recordPurchase(adminToken, supplierId, "SC-" + sfx, bandageA, "BC-" + sfx, LocalDate.now().plusMonths(12),
+                5, new BigDecimal("20.00"), new BigDecimal("35.00"));
+        recordPurchase(adminToken, supplierId, "SD-" + sfx, bandageB, "BD-" + sfx, LocalDate.now().plusMonths(12),
+                5, new BigDecimal("15.00"), new BigDecimal("30.00"));
+
+        // Verify /api/v1/catalog/salts contains our salts
+        String saltsJson = mockMvc.perform(get("/api/v1/catalog/salts")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(saltsJson).contains(salt1).contains(salt2);
+
+        // Querying substitutes for lower-margin Brand B returns higher-margin Brand A with margin %
+        MvcResult subsRes = mockMvc.perform(get("/api/v1/inventory/substitutes?itemId=" + brandB)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode subs = objectMapper.readTree(subsRes.getResponse().getContentAsString());
+        assertThat(subs.size()).isEqualTo(1);
+        assertThat(subs.get(0).get("item").get("id").asLong()).isEqualTo(brandA);
+        assertThat(subs.get(0).get("estimatedMarginPercent").asDouble()).isCloseTo(40.0, org.assertj.core.data.Offset.offset(0.1));
+
+        // Querying substitutes for N/A surgical item must return empty array
+        mockMvc.perform(get("/api/v1/inventory/substitutes?itemId=" + bandageA)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
+    void courseDurationEarlyRefillAlertsAndWhatsappReminderTracking() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String sfx = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String phone = "+977-981" + Math.abs(UUID.randomUUID().hashCode() % 10000000);
+
+        long chronicMedId = createTestMedicine(
+                adminToken,
+                "REFILL-" + sfx,
+                "Telma-H " + sfx,
+                false,
+                "[{\"saltName\":\"Telmisartan\",\"strength\":\"40mg\"}]",
+                15
+        );
+        long supplierId = createSupplier(adminToken, "Chronic Supplier " + sfx);
+        recordPurchase(adminToken, supplierId, "RF-INV-" + sfx, chronicMedId, "RF-B-" + sfx,
+                LocalDate.now().plusMonths(12), 10, new BigDecimal("70.00"), new BigDecimal("110.00"));
+
+        MvcResult custRes = mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Bimala Koirala %s",
+                                  "phone": "%s",
+                                  "chronicNotes": "BP daily 1 tab"
+                                }
+                                """.formatted(sfx, phone)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long customerId = objectMapper.readTree(custRes.getResponse().getContentAsString()).get("id").asLong();
+
+        // Finalize sale with line-level courseDays=2 (within 3-day early alert window)
+        MvcResult billRes = mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": %d,
+                                  "customerName": "Bimala Koirala %s",
+                                  "customerPhone": "%s",
+                                  "items": [
+                                    {"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0, "courseDays": 2}
+                                  ],
+                                  "payments": [{"paymentMode": "CASH", "amount": 110.00, "referenceNo": ""}]
+                                }
+                                """.formatted(customerId, sfx, phone, chronicMedId)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long billItemId = objectMapper.readTree(billRes.getResponse().getContentAsString())
+                .get("items").get(0).get("id").asLong();
+
+        // Refills due query detects billItemId with daysUntilDue == 2
+        MvcResult refillsRes = mockMvc.perform(get("/api/v1/customers/refills/due?windowDays=3&overdueDays=7")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode refills = objectMapper.readTree(refillsRes.getResponse().getContentAsString());
+        JsonNode matchedAlert = null;
+        for (JsonNode r : refills) {
+            if (r.get("billItemId").asLong() == billItemId) {
+                matchedAlert = r;
+                break;
+            }
+        }
+        assertThat(matchedAlert).isNotNull();
+        assertThat(matchedAlert.get("courseDays").asInt()).isEqualTo(2);
+        assertThat(matchedAlert.get("daysUntilDue").asInt()).isEqualTo(2);
+
+        // Log WhatsApp reminder & check wa.me URL
+        mockMvc.perform(post("/api/v1/customers/refills/" + billItemId + "/remind")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channel\":\"MANUAL_WHATSAPP_DEEPLINK\",\"messageText\":\"Please refill Telma-H\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.channel").value("MANUAL_WHATSAPP_DEEPLINK"))
+                .andExpect(jsonPath("$.whatsappUrl").value(org.hamcrest.Matchers.startsWith("https://wa.me/")));
+
+        // Channels registry includes WhatsApp deep link, WhatsApp Cloud API stub & Twilio SMS stub
+        String channelsJson = mockMvc.perform(get("/api/v1/customers/refills/channels")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(channelsJson)
+                .contains("MANUAL_WHATSAPP_DEEPLINK")
+                .contains("WHATSAPP_CLOUD_API")
+                .contains("TWILIO_SMS");
+    }
+
+    @Test
+    void businessAndFinanceInsightsPaymentMathProfitExpiryAndLeakage() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String cashierToken = loginWithPin("cashier", "3333", "kenish-medico", "Counter-1");
+
+        // RBAC guard: Cashier forbidden from finance insights
+        mockMvc.perform(get("/api/v1/insights/overview?preset=TODAY")
+                        .header("Authorization", "Bearer " + cashierToken))
+                .andExpect(status().isForbidden());
+
+        String sfx = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        long supplierId = createSupplier(adminToken, "Insights Sup " + sfx);
+        long medId = createTestMedicine(adminToken, "INS-" + sfx, "InsightMed " + sfx,
+                false, "[{\"saltName\":\"InsightSalt\",\"strength\":\"100mg\"}]", null);
+
+        // Batch 1 at 100.00 MRP 200.00; Batch 2 near-expiry with rate hike 100.00 -> 130.00 (+30%)
+        recordPurchase(adminToken, supplierId, "IP1-" + sfx, medId, "IB1-" + sfx,
+                LocalDate.now().plusDays(25), 4, new BigDecimal("100.00"), new BigDecimal("200.00"));
+        recordPurchase(adminToken, supplierId, "IP2-" + sfx, medId, "IB2-" + sfx,
+                LocalDate.now().plusMonths(10), 4, new BigDecimal("130.00"), new BigDecimal("200.00"));
+
+        JsonNode before = objectMapper.readTree(
+                mockMvc.perform(get("/api/v1/insights/overview?preset=TODAY")
+                                .header("Authorization", "Bearer " + adminToken))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()
+        );
+
+        // Bill 1: 1 pack (200.00), over-tendered CASH 500.00 -> must credit 200.00 net cash, NOT 500.00
+        MvcResult cashBill = mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerName": "Cash Patient",
+                                  "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                  "payments": [{"paymentMode": "CASH", "amount": 500.00, "referenceNo": ""}]
+                                }
+                                """.formatted(medId)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode cashBillNode = objectMapper.readTree(cashBill.getResponse().getContentAsString());
+        long cashBillId = cashBillNode.get("id").asLong();
+        long cashBillItemId = cashBillNode.get("items").get(0).get("id").asLong();
+        long cashBatchId = cashBillNode.get("items").get(0).get("batchId").asLong();
+
+        // Bill 2: 1 pack (200.00) paid split CARD 80.00 + QR_DIGITAL 120.00
+        mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerName": "Digital Patient",
+                                  "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                  "payments": [
+                                    {"paymentMode": "CARD", "amount": 80.00, "referenceNo": "CRD1"},
+                                    {"paymentMode": "QR_DIGITAL", "amount": 120.00, "referenceNo": "QR1"}
+                                  ]
+                                }
+                                """.formatted(medId)))
+                .andExpect(status().isCreated());
+
+        // Partial cash sales return on 2 base units (200/10 * 2 = 40.00 cash refund)
+        mockMvc.perform(post("/api/v1/returns")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "originalBillId": %d,
+                                  "returnReason": "EXCESS_QUANTITY",
+                                  "refundMode": "CASH",
+                                  "items": [
+                                    {"originalBillItemId": %d, "itemId": %d, "batchId": %d, "returnedBaseUnits": 2, "stockDisposition": "RESELLABLE_TO_BATCH"}
+                                  ]
+                                }
+                                """.formatted(cashBillId, cashBillItemId, medId, cashBatchId)))
+                .andExpect(status().isCreated());
+
+        // Credit sale + partial cash Khata repayment (200.00 CREDIT, 50.00 CASH repayment)
+        MvcResult custRes = mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Khata Insight " + sfx + "\",\"creditLimit\":5000.00}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long custId = objectMapper.readTree(custRes.getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": %d,
+                                  "customerName": "Khata Insight %s",
+                                  "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                  "payments": [{"paymentMode": "CREDIT_ACCOUNT", "amount": 200.00, "referenceNo": "KH1"}]
+                                }
+                                """.formatted(custId, sfx, medId)))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/v1/customers/" + custId + "/repayments")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":50.00,\"paymentMode\":\"CASH\",\"referenceNo\":\"RCP1\",\"notes\":\"Partial cash\"}"))
+                .andExpect(status().isCreated());
+
+        JsonNode after = objectMapper.readTree(
+                mockMvc.perform(get("/api/v1/insights/overview?preset=TODAY")
+                                .header("Authorization", "Bearer " + adminToken))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()
+        );
+
+        // cashSalesNet = 200.00 cash sale (after ignoring 300.00 change) - 40.00 cash refund = 160.00
+        assertThat(dec(after, "cashSalesNet").subtract(dec(before, "cashSalesNet")))
+                .isEqualByComparingTo("160.00");
+        assertThat(dec(after, "cardSalesNet").subtract(dec(before, "cardSalesNet")))
+                .isEqualByComparingTo("80.00");
+        assertThat(dec(after, "qrDigitalSalesNet").subtract(dec(before, "qrDigitalSalesNet")))
+                .isEqualByComparingTo("120.00");
+        assertThat(dec(after, "creditIssued").subtract(dec(before, "creditIssued")))
+                .isEqualByComparingTo("200.00");
+        assertThat(dec(after, "khataCashCollected").subtract(dec(before, "khataCashCollected")))
+                .isEqualByComparingTo("50.00");
+        assertThat(dec(after, "cashRefunds").subtract(dec(before, "cashRefunds")))
+                .isEqualByComparingTo("40.00");
+        // netCashInHand delta = +200.00 (cash sale) + 50.00 (khata cash) - 40.00 (cash refund) = 210.00
+        assertThat(dec(after, "netCashInHand").subtract(dec(before, "netCashInHand")))
+                .isEqualByComparingTo("210.00");
+        // bankDigitalSettlement delta = +80.00 (card) + 120.00 (qr) = 200.00
+        assertThat(dec(after, "bankDigitalSettlement").subtract(dec(before, "bankDigitalSettlement")))
+                .isEqualByComparingTo("200.00");
+
+        assertThat(after.get("rateHikeAlerts").toString()).contains("InsightMed " + sfx);
+        assertThat(after.get("topExpiringBatches").toString()).contains("IB1-" + sfx);
+        assertThat(after.get("staffLeakage").toString()).contains("admin");
+    }
+
+    @Test
+    void passwordProtectedStoreSettingsUpdateAndAuditLog() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String cashierToken = loginWithPin("cashier", "3333", "kenish-medico", "Counter-1");
+
+        JsonNode original = objectMapper.readTree(
+                mockMvc.perform(get("/api/v1/settings")
+                                .header("Authorization", "Bearer " + adminToken))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()
+        );
+
+        String originalName = original.get("storeName").asString();
+        String newName = originalName + " Verified";
+
+        // Cashier forbidden
+        mockMvc.perform(put("/api/v1/tenant/settings")
+                        .header("Authorization", "Bearer " + cashierToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(buildSettingsJson(original, newName, true, "admin123")))
+                .andExpect(status().isForbidden());
+
+        // Missing or wrong Admin currentPassword must fail without changing settings
+        mockMvc.perform(put("/api/v1/tenant/settings")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(buildSettingsJson(original, newName, true, "wrong-password")))
+                .andExpect(status().is4xxClientError())
+                .andExpect(jsonPath("$.code").value("INVALID_ADMIN_PASSWORD"));
+
+        mockMvc.perform(put("/api/v1/tenant/settings")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(buildSettingsJson(original, newName, true, null)))
+                .andExpect(status().is4xxClientError())
+                .andExpect(jsonPath("$.code").value("INVALID_ADMIN_PASSWORD"));
+
+        // Verify credentials endpoint + valid password save succeeds and logs audit event
+        mockMvc.perform(post("/api/v1/auth/verify-credentials")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"admin123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verified").value(true));
+
+        mockMvc.perform(put("/api/v1/tenant/settings")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(buildSettingsJson(original, newName, true, "admin123")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.storeName").value(newName))
+                .andExpect(jsonPath("$.autoRefillRemindersEnabled").value(true));
+
+        Integer auditCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM audit_logs WHERE action_type = 'STORE_PROFILE_UPDATED'",
+                Integer.class
+        );
+        assertThat(auditCount).isGreaterThanOrEqualTo(1);
+
+        // Restore original store name cleanly so shared tests remain unaffected
+        mockMvc.perform(put("/api/v1/tenant/settings")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(buildSettingsJson(
+                                original,
+                                originalName,
+                                original.path("autoRefillRemindersEnabled").asBoolean(false),
+                                "admin123"
+                        )))
+                .andExpect(status().isOk());
+    }
+
+    private String login(String username, String password, String tenantSlug, String terminalCode) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "%s",
+                                  "password": "%s",
+                                  "tenantSlug": "%s",
+                                  "terminalCode": "%s"
+                                }
+                                """.formatted(username, password, tenantSlug, terminalCode)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(res.getResponse().getContentAsString()).get("token").asString();
+    }
+
+    private String loginWithPin(String username, String quickPin, String tenantSlug, String terminalCode) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "%s",
+                                  "pin": "%s",
+                                  "tenantSlug": "%s",
+                                  "terminalCode": "%s"
+                                }
+                                """.formatted(username, quickPin, tenantSlug, terminalCode)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(res.getResponse().getContentAsString()).get("token").asString();
+    }
+
+    private long createTestMedicine(
+            String token,
+            String sku,
+            String brandName,
+            boolean isSaltNotApplicable,
+            String saltComponentsJson,
+            Integer defaultCourseDays
+    ) throws Exception {
+        String body = """
+                {
+                  "sku": "%s",
+                  "brandName": "%s",
+                  "genericSalt": "%s",
+                  "manufacturer": "Raysi Labs",
+                  "dosageForm": "%s",
+                  "unitType": "STRIP",
+                  "unitsPerPack": 10,
+                  "hsnOrCategoryCode": "HSN-3004",
+                  "taxRatePercent": 0,
+                  "drugSchedule": "GENERAL",
+                  "reorderLevelBaseUnits": 10,
+                  "active": true,
+                  "saltComponents": %s,
+                  "isSaltNotApplicable": %s,
+                  "defaultCourseDays": %s
+                }
+                """.formatted(
+                sku,
+                brandName,
+                isSaltNotApplicable ? "N/A" : "Test Salt",
+                isSaltNotApplicable ? "SURGICAL" : "TABLET",
+                saltComponentsJson,
+                isSaltNotApplicable,
+                defaultCourseDays == null ? "null" : defaultCourseDays
+        );
+        MvcResult res = mockMvc.perform(post("/api/v1/catalog")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(res.getResponse().getContentAsString()).get("id").asLong();
+    }
+
+    private long createSupplier(String token, String name) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/suppliers")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "%s",
+                                  "contactPerson": "Sales Desk",
+                                  "phone": "+977-9800001111",
+                                  "taxId": "PAN-9988",
+                                  "address": "Kathmandu"
+                                }
+                                """.formatted(name)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(res.getResponse().getContentAsString()).get("id").asLong();
+    }
+
+    private void recordPurchase(
+            String token,
+            long supplierId,
+            String invoiceNumber,
+            long itemId,
+            String batchNumber,
+            LocalDate expiryDate,
+            int packsQty,
+            BigDecimal purchaseRate,
+            BigDecimal mrpPerPack
+    ) throws Exception {
+        mockMvc.perform(post("/api/v1/purchases")
+                        .header("Authorization", "Bearer " + token)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "supplierId": %d,
+                                  "invoiceNumber": "%s",
+                                  "invoiceDate": "%s",
+                                  "notes": "Test stock receipt",
+                                  "items": [
+                                    {
+                                      "itemId": %d,
+                                      "batchNumber": "%s",
+                                      "expiryDate": "%s",
+                                      "packsQuantity": %d,
+                                      "freePacksQuantity": 0,
+                                      "purchaseRatePerPack": %s,
+                                      "mrpPerPack": %s
+                                    }
+                                  ]
+                                }
+                                """.formatted(
+                                supplierId,
+                                invoiceNumber,
+                                LocalDate.now().toString(),
+                                itemId,
+                                batchNumber,
+                                expiryDate.toString(),
+                                packsQty,
+                                purchaseRate.toPlainString(),
+                                mrpPerPack.toPlainString()
+                        )))
+                .andExpect(status().isCreated());
+    }
+
+    private String buildSettingsJson(
+            JsonNode original,
+            String storeName,
+            boolean autoRefillRemindersEnabled,
+            String currentPassword
+    ) {
+        return """
+                {
+                  "storeName": %s,
+                  "legalName": %s,
+                  "tagline": %s,
+                  "logoUrl": %s,
+                  "licenseNumber": %s,
+                  "taxRegistrationNo": %s,
+                  "address": %s,
+                  "phone": %s,
+                  "email": %s,
+                  "receiptFooter": %s,
+                  "receiptPaperSize": %s,
+                  "calendarMode": %s,
+                  "fiscalYearCode": %s,
+                  "currencySymbol": %s,
+                  "autoRefillRemindersEnabled": %s,
+                  "currentPassword": %s
+                }
+                """.formatted(
+                q(storeName),
+                q(original.get("legalName").asString()),
+                q(original.path("tagline").asString("")),
+                q(original.get("logoUrl").asString()),
+                q(original.get("licenseNumber").asString()),
+                q(original.get("taxRegistrationNo").asString()),
+                q(original.get("address").asString()),
+                q(original.get("phone").asString()),
+                q(original.path("email").asString("")),
+                q(original.get("receiptFooter").asString()),
+                q(original.get("receiptPaperSize").asString()),
+                q(original.get("calendarMode").asString()),
+                q(original.get("fiscalYearCode").asString()),
+                q(original.get("currencySymbol").asString()),
+                autoRefillRemindersEnabled,
+                currentPassword == null ? "null" : q(currentPassword)
+        );
+    }
+
+    private static BigDecimal dec(JsonNode node, String field) {
+        return new BigDecimal(node.get(field).asString()).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private static String q(String v) {
+        return "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+}

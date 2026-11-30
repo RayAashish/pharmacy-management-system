@@ -41,6 +41,7 @@ interface CartLine {
   sellUnitMode: SellUnitMode;
   quantity: number;
   discountPercent: number;
+  courseDays: number | '';
 }
 
 interface PaymentRow {
@@ -80,6 +81,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   const [subModalSource, setSubModalSource] = useState<{
     item: PosSearchItemDto['item'];
     replaceLineId?: string;
+    sourceMarginPercent?: number | null;
   } | null>(null);
   const [substitutes, setSubstitutes] = useState<PosSearchItemDto[]>([]);
   const [loadingSubs, setLoadingSubs] = useState(false);
@@ -156,7 +158,12 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     item: PosSearchItemDto['item'],
     replaceLineId?: string
   ) => {
-    setSubModalSource({ item, replaceLineId });
+    const sourceEntry = catalog.find((c) => c.item.id === item.id);
+    setSubModalSource({
+      item,
+      replaceLineId,
+      sourceMarginPercent: sourceEntry?.estimatedMarginPercent ?? null,
+    });
     setLoadingSubs(true);
     setSubstitutes([]);
     try {
@@ -205,6 +212,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
               sellUnitMode: line.sellUnitMode,
               quantity: line.quantity,
               discountPercent: 0,
+              courseDays: posItem.item.defaultCourseDays ?? '',
             });
           } else {
             unavailable.push(line.brandName);
@@ -385,6 +393,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
             sellUnitMode: 'PACK',
             quantity: 1,
             discountPercent: 0,
+            courseDays: posItem.item.defaultCourseDays ?? '',
           },
         ];
       });
@@ -464,6 +473,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
           sellUnitMode: l.sellUnitMode,
           quantity: l.quantity,
           discountPercent: l.discountPercent,
+          courseDays: l.courseDays === '' ? null : l.courseDays,
         })),
       });
       setFeedback({
@@ -540,6 +550,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
           sellUnitMode: l.sellUnitMode,
           quantity: l.quantity,
           discountPercent: l.discountPercent,
+          courseDays: l.courseDays === '' ? null : l.courseDays,
         })),
         payments: parsedPayments,
       });
@@ -594,6 +605,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
             sellUnitMode: itemLine.sellUnitMode,
             quantity: itemLine.quantity,
             discountPercent: itemLine.discountPercent,
+            courseDays: itemLine.courseDays ?? posItem.item.defaultCourseDays ?? '',
           });
         }
       }
@@ -876,6 +888,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                       <th className="py-2 px-2">Batch (FEFO)</th>
                       <th className="py-2 px-2">Unit Mode</th>
                       <th className="py-2 px-2 text-center">Qty</th>
+                      <th className="py-2 px-2 text-center">Course (d)</th>
                       <th className="py-2 px-2 text-right">Disc %</th>
                       <th className="py-2 px-2 text-right">Tax</th>
                       <th className="py-2 px-3 text-right">Line Total</th>
@@ -1058,6 +1071,29 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                                 +
                               </button>
                             </div>
+                          </td>
+
+                          <td className="py-2.5 px-2 text-center">
+                            <input
+                              type="number"
+                              min={1}
+                              max={365}
+                              placeholder="—"
+                              title="Optional chronic course duration in days for 3-day early refill alerts"
+                              value={line.courseDays}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const parsed = raw.trim()
+                                  ? Math.min(365, Math.max(1, Number.parseInt(raw, 10) || 1))
+                                  : '';
+                                setCart((prev) =>
+                                  prev.map((c) =>
+                                    c.lineId === line.lineId ? { ...c, courseDays: parsed } : c
+                                  )
+                                );
+                              }}
+                              className="w-12 text-center font-mono-num text-xs px-1 py-1 border border-[#CBD5E1] rounded focus:outline-none focus:border-[#0F766E]"
+                            />
                           </td>
 
                           <td className="py-2.5 px-2 text-right">
@@ -1534,12 +1570,29 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
               ) : (
                 substitutes.map((alt) => {
                   const earliest = alt.validBatches[0];
+                  const altMargin = alt.estimatedMarginPercent;
+                  const srcMargin = subModalSource.sourceMarginPercent;
+                  const isHigherMargin =
+                    altMargin != null && srcMargin != null && altMargin > srcMargin + 1;
                   return (
                     <div key={alt.item.id} className="p-3 flex items-center justify-between gap-3 hover:bg-[#F8FAFC]">
                       <div>
-                        <div className="font-semibold text-[#0F172A]">
-                          {alt.item.brandName}{' '}
-                          <span className="font-normal text-[#64748B]">by {alt.item.manufacturer}</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-[#0F172A]">
+                            {alt.item.brandName}{' '}
+                            <span className="font-normal text-[#64748B]">by {alt.item.manufacturer}</span>
+                          </span>
+                          {altMargin != null && (
+                            <span
+                              className={`font-mono-num text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                isHigherMargin
+                                  ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                                  : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0]'
+                              }`}
+                            >
+                              {altMargin.toFixed(1)}% Margin{isHigherMargin ? ' · Higher Profit' : ''}
+                            </span>
+                          )}
                         </div>
                         <div className="font-mono-num text-[11px] text-[#475569] mt-0.5">
                           Stock: <span className="text-[#047857] font-semibold">{alt.formattedAvailable}</span> · Nearest Exp:{' '}

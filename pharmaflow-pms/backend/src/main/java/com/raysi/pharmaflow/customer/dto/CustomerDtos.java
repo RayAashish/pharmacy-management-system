@@ -8,6 +8,9 @@ import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
 
 public final class CustomerDtos {
 
@@ -24,8 +27,32 @@ public final class CustomerDtos {
             boolean active,
             Instant createdAt,
             Instant updatedAt,
-            @Nullable Instant lastTransactionAt
-    ) {}
+            @Nullable Instant lastTransactionAt,
+            @Nullable Instant deletedAt,
+            @Nullable Instant purgeAfter,
+            @Nullable String deletedByUsername,
+            @Nullable String deletionReason,
+            @Nullable Long daysUntilPurge
+    ) {
+        public CustomerDto(
+                Long id,
+                String name,
+                String phone,
+                String address,
+                BigDecimal creditBalance,
+                BigDecimal creditLimit,
+                String chronicNotes,
+                boolean active,
+                Instant createdAt,
+                Instant updatedAt,
+                @Nullable Instant lastTransactionAt
+        ) {
+            this(
+                    id, name, phone, address, creditBalance, creditLimit, chronicNotes, active,
+                    createdAt, updatedAt, lastTransactionAt, null, null, null, null, null
+            );
+        }
+    }
 
     public record UpsertCustomerRequest(
             @NotBlank @Size(max = 160) String name,
@@ -33,6 +60,31 @@ public final class CustomerDtos {
             @Nullable @Size(max = 300) String address,
             @Nullable @DecimalMin("0.00") BigDecimal creditLimit,
             @Nullable @Size(max = 1000) String chronicNotes
+    ) {}
+
+    public record DeleteCustomerRequest(
+            @Nullable @Size(max = 300) String reason,
+            boolean adminOverride
+    ) {}
+
+    public record CustomerFieldDiffDto(
+            String field,
+            String label,
+            String oldValue,
+            String newValue
+    ) {}
+
+    public record CustomerRevisionDto(
+            Long id,
+            Long customerId,
+            String actionType,
+            @Nullable Long changedByUserId,
+            String changedByUsername,
+            Map<String, Object> previousSnapshot,
+            @Nullable Map<String, Object> newSnapshot,
+            List<CustomerFieldDiffDto> fieldDiffs,
+            String changeSummary,
+            Instant changedAt
     ) {}
 
     public record RecordCreditRepaymentRequest(
@@ -55,5 +107,48 @@ public final class CustomerDtos {
             String terminalCode,
             String terminalDisplayName,
             Instant createdAt
+    ) {}
+
+    public record RefillAlertDto(
+            Long billItemId,
+            Long billId,
+            String invoiceNumber,
+            LocalDate saleDate,
+            @Nullable Long customerId,
+            String customerName,
+            String customerPhone,
+            Long itemId,
+            String medicineName,
+            String quantityDisplay,
+            int courseDays,
+            LocalDate expectedRefillDate,
+            long daysUntilDue,
+            @Nullable Instant lastRemindedAt,
+            boolean remindedToday,
+            String defaultWhatsappMessage,
+            @Nullable String whatsappUrl
+    ) {}
+
+    public record RecordRefillReminderRequest(
+            @Nullable String channel,
+            @Nullable @Size(max = 1000) String messageText
+    ) {}
+
+    public record RefillReminderResultDto(
+            Long billItemId,
+            String channel,
+            String status,
+            Instant remindedAt,
+            @Nullable String whatsappUrl,
+            String message
+    ) {}
+
+    public record RefillChannelDto(
+            String channelCode,
+            String displayName,
+            boolean activeNow,
+            boolean automated,
+            String statusLabel,
+            String description
     ) {}
 }

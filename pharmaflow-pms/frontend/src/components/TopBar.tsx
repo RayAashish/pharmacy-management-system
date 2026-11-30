@@ -12,6 +12,7 @@ import {
   Settings,
   Server,
   ShieldCheck,
+  TrendingUp,
   Truck,
   Users,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ export type AppView =
   | 'inventory'
   | 'sales'
   | 'customers'
+  | 'insights'
   | 'settings'
   | 'platform';
 
@@ -91,6 +93,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'inventory', label: 'Inventory', compactLabel: 'Inventory', icon: <Package className="w-3.5 h-3.5" /> },
     { id: 'sales', label: 'Sales & Returns', compactLabel: 'Sales', icon: <ClipboardList className="w-3.5 h-3.5" /> },
     { id: 'customers', label: 'Customers & Khata', compactLabel: 'Customers', icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'insights', label: 'Insights & Finance', compactLabel: 'Insights', icon: <TrendingUp className="w-3.5 h-3.5" />, adminOnly: true },
     { id: 'settings', label: 'Store & Backups', compactLabel: 'Settings', icon: <Settings className="w-3.5 h-3.5" />, adminOnly: true },
   ];
 

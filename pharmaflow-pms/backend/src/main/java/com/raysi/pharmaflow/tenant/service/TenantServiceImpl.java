@@ -165,6 +165,17 @@ public class TenantServiceImpl implements TenantService {
     public TenantDtos.StoreSettingsDto updateStoreSettings(TenantDtos.UpdateStoreSettingsRequest req) {
         UUID tenantId = SecurityUtils.currentTenantId();
         String tenantSlug = SecurityUtils.currentTenantSlug();
+        String actorUsername = SecurityUtils.currentUsername();
+        UserAccount adminUser = userAccountRepository.findByTenantIdAndUsernameIgnoreCase(tenantId, actorUsername)
+                .orElseThrow(() -> new BusinessRuleException("UNAUTHORIZED", "Active admin account not found."));
+        String suppliedPassword = req.currentPassword() != null ? req.currentPassword() : "";
+        if (suppliedPassword.isBlank() || !passwordEncoder.matches(suppliedPassword, adminUser.getPasswordHash())) {
+            throw new BusinessRuleException(
+                    "INVALID_ADMIN_PASSWORD",
+                    "Current Admin password verification failed. Store profile changes were not saved."
+            );
+        }
+
         TenantSettings settings = loadSettings(tenantId);
         TenantDtos.StoreSettingsDto before = toDto(settings, tenantSlug);
 
@@ -182,6 +193,9 @@ public class TenantServiceImpl implements TenantService {
         settings.setCalendarMode(req.calendarMode());
         settings.setFiscalYearCode(req.fiscalYearCode().trim());
         settings.setCurrencySymbol(req.currencySymbol().trim());
+        if (req.autoRefillRemindersEnabled() != null) {
+            settings.setAutoRefillRemindersEnabled(req.autoRefillRemindersEnabled());
+        }
         settings.setUpdatedAt(Instant.now());
 
         TenantSettings saved = tenantSettingsRepository.save(settings);
@@ -200,12 +214,12 @@ public class TenantServiceImpl implements TenantService {
 
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
-                AuditLogEvent.AuditActionType.SETTINGS_UPDATED,
+                AuditLogEvent.AuditActionType.STORE_PROFILE_UPDATED,
                 "TenantSettings",
                 tenantId.toString(),
-                SecurityUtils.currentUsername(),
+                actorUsername,
                 SecurityUtils.currentTerminalCode(),
-                "Updated white-label store settings for " + saved.getStoreName(),
+                "Verified Admin password and updated store & receipt profile for " + saved.getStoreName(),
                 before,
                 after
         ));
@@ -958,7 +972,8 @@ public class TenantServiceImpl implements TenantService {
                 s.getCalendarMode(),
                 s.getFiscalYearCode(),
                 s.getCurrencySymbol(),
-                s.getUpdatedAt()
+                s.getUpdatedAt(),
+                s.isAutoRefillRemindersEnabled()
         );
     }
 
