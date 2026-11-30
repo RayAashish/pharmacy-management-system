@@ -43,6 +43,8 @@ public interface CustomerService {
 
     void applyCreditSaleCharge(Long customerId, BigDecimal creditAmount);
 
+    void applyCreditSaleCharge(Long customerId, BigDecimal creditAmount, @Nullable String invoiceNumber);
+
     void applyCreditNoteRefund(Long customerId, BigDecimal refundCreditAmount);
 
     CustomerDtos.CustomerCreditPaymentDto recordCreditRepayment(

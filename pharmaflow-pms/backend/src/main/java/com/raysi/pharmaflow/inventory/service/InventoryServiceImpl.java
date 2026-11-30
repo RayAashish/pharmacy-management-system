@@ -1283,4 +1283,19 @@ public class InventoryServiceImpl implements InventoryService {
                 adj.getCreatedAt()
         );
     }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<Long, BigDecimal> getLatestPurchaseRates() {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        List<StockBatch> batches = stockBatchRepository.findAll().stream()
+                .filter(b -> tenantId.equals(b.getTenantId()) && b.getPurchaseRatePerPack().compareTo(BigDecimal.ZERO) > 0)
+                .sorted(Comparator.comparing(StockBatch::getCreatedAt).reversed())
+                .toList();
+        Map<Long, BigDecimal> rates = new LinkedHashMap<>();
+        for (StockBatch b : batches) {
+            rates.putIfAbsent(b.getItemId(), b.getPurchaseRatePerPack().setScale(2, RoundingMode.HALF_UP));
+        }
+        return rates;
+    }
 }

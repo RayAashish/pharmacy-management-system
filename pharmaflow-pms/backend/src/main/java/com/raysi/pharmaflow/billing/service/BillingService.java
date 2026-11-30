@@ -25,5 +25,7 @@ public interface BillingService {
 
     BillingDtos.CustomerLedgerDto getCustomerLedger(Long customerId);
 
+    BillingDtos.CustomerInvoicePageDto getCustomerInvoices(Long customerId, int page, int size, @Nullable String q);
+
     BillingDtos.LastCustomerRxDto getLastCustomerRx(Long customerId);
 }

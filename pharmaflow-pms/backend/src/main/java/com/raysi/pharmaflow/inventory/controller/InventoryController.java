@@ -74,4 +74,10 @@ public class InventoryController {
     public InventoryDtos.StockAdjustmentDto adjustStock(@Valid @RequestBody InventoryDtos.StockAdjustmentRequest request) {
         return inventoryService.adjustStock(request);
     }
+
+    @GetMapping("/latest-purchase-rates")
+    @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
+    public java.util.Map<Long, java.math.BigDecimal> latestPurchaseRates() {
+        return inventoryService.getLatestPurchaseRates();
+    }
 }

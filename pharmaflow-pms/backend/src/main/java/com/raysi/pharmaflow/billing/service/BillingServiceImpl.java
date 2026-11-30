@@ -26,6 +26,9 @@ import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import com.raysi.pharmaflow.tenant.service.TenantService;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -294,16 +297,20 @@ public class BillingServiceImpl implements BillingService {
 
         BigDecimal grandTotal = taxableTotal.add(taxTotal).setScale(2, RoundingMode.HALF_UP);
 
-        BigDecimal paidAmount = BigDecimal.ZERO;
-        BigDecimal creditAccountAmount = BigDecimal.ZERO;
+        BigDecimal nonCreditPaid = BigDecimal.ZERO;
+        BigDecimal explicitCreditAmount = BigDecimal.ZERO;
         for (BillingDtos.PaymentSplitRequest payReq : request.payments()) {
             BigDecimal amt = payReq.amount().setScale(2, RoundingMode.HALF_UP);
             if (amt.compareTo(BigDecimal.ZERO) <= 0 && request.payments().size() > 1) {
                 continue;
             }
-            paidAmount = paidAmount.add(amt);
             if (payReq.paymentMode() == PaymentMode.CREDIT_ACCOUNT) {
-                creditAccountAmount = creditAccountAmount.add(amt);
+                if (amt.compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
+                }
+                explicitCreditAmount = explicitCreditAmount.add(amt);
+            } else {
+                nonCreditPaid = nonCreditPaid.add(amt);
             }
             BillPayment payment = new BillPayment();
             payment.setTenantId(tenantId);
@@ -313,24 +320,35 @@ public class BillingServiceImpl implements BillingService {
             bill.addPayment(payment);
         }
 
-        if (creditAccountAmount.compareTo(BigDecimal.ZERO) > 0) {
-            if (resolvedCustomerId == null) {
+        if (resolvedCustomerId == null) {
+            if (explicitCreditAmount.compareTo(BigDecimal.ZERO) > 0 || nonCreditPaid.compareTo(grandTotal) < 0) {
                 throw new BusinessRuleException(
-                        "CUSTOMER_REQUIRED_FOR_CREDIT",
-                        "Select a registered customer or enter a customer phone number for Credit Account (Khata) billing."
+                        HttpStatus.BAD_REQUEST,
+                        "WALKIN_CREDIT_NOT_ALLOWED",
+                        "Walk-in customers cannot purchase on credit. Please collect full payment or select/register a customer."
                 );
             }
-            customerService.applyCreditSaleCharge(resolvedCustomerId, creditAccountAmount);
+        } else {
+            BigDecimal unpaidBalanceDue = grandTotal
+                    .subtract(nonCreditPaid)
+                    .subtract(explicitCreditAmount)
+                    .max(BigDecimal.ZERO)
+                    .setScale(2, RoundingMode.HALF_UP);
+            if (unpaidBalanceDue.compareTo(BigDecimal.ZERO) > 0) {
+                BillPayment autoCredit = new BillPayment();
+                autoCredit.setTenantId(tenantId);
+                autoCredit.setPaymentMode(PaymentMode.CREDIT_ACCOUNT);
+                autoCredit.setAmount(unpaidBalanceDue);
+                autoCredit.setReferenceNo("AUTO_BALANCE_DUE");
+                bill.addPayment(autoCredit);
+            }
+            BigDecimal totalCreditAdded = explicitCreditAmount.add(unpaidBalanceDue).setScale(2, RoundingMode.HALF_UP);
+            if (totalCreditAdded.compareTo(BigDecimal.ZERO) > 0) {
+                customerService.applyCreditSaleCharge(resolvedCustomerId, totalCreditAdded, invoiceNumber);
+            }
         }
 
-        if (paidAmount.compareTo(grandTotal) < 0) {
-            throw new BusinessRuleException(
-                    "INSUFFICIENT_PAYMENT",
-                    "Paid amount (" + paidAmount + ") is less than grand total (" + grandTotal + ")."
-            );
-        }
-
-        BigDecimal changeAmount = paidAmount.subtract(grandTotal).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal changeAmount = nonCreditPaid.subtract(grandTotal).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
 
         bill.setSubtotalAmount(subtotal.setScale(2, RoundingMode.HALF_UP));
         bill.setLineDiscountTotal(lineDiscTotal.setScale(2, RoundingMode.HALF_UP));
@@ -338,7 +356,7 @@ public class BillingServiceImpl implements BillingService {
         bill.setTaxableAmount(taxableTotal.setScale(2, RoundingMode.HALF_UP));
         bill.setTaxAmount(taxTotal.setScale(2, RoundingMode.HALF_UP));
         bill.setGrandTotal(grandTotal);
-        bill.setPaidAmount(paidAmount.setScale(2, RoundingMode.HALF_UP));
+        bill.setPaidAmount(nonCreditPaid.setScale(2, RoundingMode.HALF_UP));
         bill.setChangeAmount(changeAmount);
 
         SalesBill savedBill = salesBillRepository.saveAndFlush(bill);
@@ -659,10 +677,13 @@ public class BillingServiceImpl implements BillingService {
         UUID tenantId = SecurityUtils.currentTenantId();
         CustomerDtos.CustomerDto customer = customerService.getCustomer(customerId);
         TenantDtos.StoreSettingsDto settings = tenantService.getStoreSettings();
-        List<BillingDtos.SalesBillDto> invoices = salesBillRepository
-                .findByTenantIdAndCustomerIdAndStatusOrderByFinalizedAtDesc(tenantId, customerId, BillStatus.FINALIZED)
-                .stream()
-                .limit(50)
+        Page<SalesBill> recentPage = salesBillRepository.findByTenantIdAndCustomerIdAndStatusOrderByFinalizedAtDescIdDesc(
+                tenantId,
+                customerId,
+                BillStatus.FINALIZED,
+                PageRequest.of(0, 5)
+        );
+        List<BillingDtos.SalesBillDto> invoices = recentPage.getContent().stream()
                 .map(b -> toDto(b, settings))
                 .toList();
         List<CustomerDtos.CustomerCreditPaymentDto> repayments = customerService.listRepayments(customerId);
@@ -671,7 +692,72 @@ public class BillingServiceImpl implements BillingService {
                 .filter(r -> Objects.equals(r.customerId(), customerId)
                         || (r.originalBillId() != null && invoiceIds.contains(r.originalBillId())))
                 .toList();
-        return new BillingDtos.CustomerLedgerDto(customer, invoices, repayments, returns);
+        return new BillingDtos.CustomerLedgerDto(
+                customer,
+                invoices,
+                repayments,
+                returns,
+                recentPage.getTotalElements()
+        );
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public BillingDtos.CustomerInvoicePageDto getCustomerInvoices(
+            Long customerId,
+            int page,
+            int size,
+            @Nullable String q
+    ) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        customerService.getCustomer(customerId);
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(size, 50));
+        String query = q != null ? q.trim() : "";
+
+        Page<SalesBill> billPage = salesBillRepository.searchCustomerFinalizedBills(
+                tenantId,
+                customerId,
+                query,
+                PageRequest.of(safePage, safeSize)
+        );
+        List<BillingDtos.CustomerInvoiceSummaryDto> content = billPage.getContent().stream()
+                .map(b -> {
+                    BigDecimal creditUsedOnBill = b.getPayments().stream()
+                            .filter(p -> p.getPaymentMode() == PaymentMode.CREDIT_ACCOUNT)
+                            .map(BillPayment::getAmount)
+                            .reduce(BigDecimal.ZERO, BigDecimal::add)
+                            .setScale(2, RoundingMode.HALF_UP);
+                    BigDecimal grand = b.getGrandTotal().setScale(2, RoundingMode.HALF_UP);
+                    BigDecimal balanceDue = creditUsedOnBill.min(grand).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+                    BigDecimal amountPaid = grand.subtract(balanceDue).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+                    String status = balanceDue.compareTo(BigDecimal.ZERO) == 0
+                            ? "PAID"
+                            : (amountPaid.compareTo(BigDecimal.ZERO) > 0 ? "PARTIAL_DUE" : "KHATA_CREDIT");
+                    String summary = b.getItems().stream()
+                            .map(SalesBillItem::getItemBrandName)
+                            .collect(Collectors.joining(", "));
+                    return new BillingDtos.CustomerInvoiceSummaryDto(
+                            Objects.requireNonNull(b.getId()),
+                            b.getInvoiceNumber(),
+                            b.getFinalizedAt() != null ? b.getFinalizedAt() : b.getCreatedAt(),
+                            summary,
+                            grand,
+                            amountPaid,
+                            balanceDue,
+                            status,
+                            b.getTerminalDisplayName().isBlank() ? b.getTerminalCode() : b.getTerminalDisplayName()
+                    );
+                })
+                .toList();
+        return new BillingDtos.CustomerInvoicePageDto(
+                content,
+                billPage.getNumber(),
+                billPage.getSize(),
+                billPage.getTotalElements(),
+                billPage.getTotalPages(),
+                billPage.hasNext()
+        );
     }
 
     @Override

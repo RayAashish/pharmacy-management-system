@@ -154,6 +154,8 @@ public class InsightsServiceImpl implements InsightsService {
                 SELECT payment_mode, COALESCE(SUM(amount), 0) AS collected
                 FROM customer_credit_payments
                 WHERE tenant_id = ?
+                  AND COALESCE(transaction_type, 'REPAYMENT') = 'REPAYMENT'
+                  AND payment_mode IN ('CASH', 'QR_DIGITAL', 'CARD')
                   AND created_at >= ?
                   AND created_at < ?
                 GROUP BY payment_mode

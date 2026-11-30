@@ -555,6 +555,9 @@ export interface CustomerDto {
   id: number;
   name: string;
   phone: string;
+  phoneCountryCode?: string;
+  idDocumentType?: string | null;
+  idDocumentNumber?: string | null;
   address: string;
   creditBalance: number;
   creditLimit: number;
@@ -568,6 +571,27 @@ export interface CustomerDto {
   deletedByUsername?: string | null;
   deletionReason?: string | null;
   daysUntilPurge?: number | null;
+}
+
+export interface CustomerInvoiceSummaryDto {
+  invoiceId: number;
+  invoiceNumber: string | null;
+  billedAt: string | null;
+  itemSummary: string;
+  grandTotal: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentStatus: 'PAID' | 'PARTIAL_DUE' | 'KHATA_CREDIT' | string;
+  terminalDisplayName: string;
+}
+
+export interface CustomerInvoicePageDto {
+  content: CustomerInvoiceSummaryDto[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  hasNext: boolean;
 }
 
 export interface CustomerFieldDiffDto {
@@ -641,6 +665,7 @@ export interface CustomerCreditPaymentDto {
   terminalCode: string;
   terminalDisplayName: string;
   createdAt: string;
+  transactionType?: 'REPAYMENT' | 'KHATA_DEBIT' | string;
 }
 
 export interface SalesReturnItemDto {
@@ -694,6 +719,7 @@ export interface CustomerLedgerDto {
   invoices: SalesBillDto[];
   repayments: CustomerCreditPaymentDto[];
   returns: SalesReturnDto[];
+  totalInvoiceCount?: number;
 }
 
 export interface LastRxLineDto {
@@ -868,6 +894,7 @@ export interface ScannedInvoiceLineDto {
   matchConfidence: number;
   createNewCatalogItem: boolean;
   suggestedMedicines: CatalogMatchSuggestion[];
+  manufacturerGuess?: string | null;
 }
 
 export interface InvoiceScanResponse {

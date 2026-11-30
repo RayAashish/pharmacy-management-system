@@ -31,6 +31,15 @@ public class Customer {
     @Column(name = "phone", nullable = false, length = 40)
     private String phone = "";
 
+    @Column(name = "phone_country_code", nullable = false, length = 10)
+    private String phoneCountryCode = "+977";
+
+    @Column(name = "id_document_type", length = 40)
+    private @Nullable String idDocumentType;
+
+    @Column(name = "id_document_number", length = 80)
+    private @Nullable String idDocumentNumber;
+
     @Column(name = "address", nullable = false, length = 300)
     private String address = "";
 
@@ -73,6 +82,12 @@ public class Customer {
     public void setName(String name) { this.name = name; }
     public String getPhone() { return phone; }
     public void setPhone(String phone) { this.phone = phone; }
+    public String getPhoneCountryCode() { return phoneCountryCode; }
+    public void setPhoneCountryCode(String phoneCountryCode) { this.phoneCountryCode = phoneCountryCode; }
+    public @Nullable String getIdDocumentType() { return idDocumentType; }
+    public void setIdDocumentType(@Nullable String idDocumentType) { this.idDocumentType = idDocumentType; }
+    public @Nullable String getIdDocumentNumber() { return idDocumentNumber; }
+    public void setIdDocumentNumber(@Nullable String idDocumentNumber) { this.idDocumentNumber = idDocumentNumber; }
     public String getAddress() { return address; }
     public void setAddress(String address) { this.address = address; }
     public BigDecimal getCreditBalance() { return creditBalance; }

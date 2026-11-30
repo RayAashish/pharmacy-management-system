@@ -29,19 +29,20 @@ public class HttpGeminiVisionClient implements GeminiVisionClient {
 
     private static final String GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
     private static final List<String> MODEL_FALLBACK_ORDER = List.of(
+            "gemini-2.5-flash",
             "gemini-3.5-flash",
             "gemini-3-flash-preview",
-            "gemini-3.1-flash-lite",
-            "gemini-3.8-flash"
+            "gemini-2.5-flash-lite"
     );
     private static final String EXTRACTION_PROMPT = """
             You are a clinical pharmacy wholesale purchase invoice parser.
             Extract header details and EVERY medicine line item accurately into strict JSON matching the schema.
             Rules:
+            - Multi-line item cells: Line 1 is the medicine brand & strength (rawMedicineName). Subsequent wrapped lines inside the Item cell contain generic salt (genericSaltGuess) and manufacturer (manufacturerGuess, e.g. Zydus Lifesciences, Sun Pharma, Helix Clinical). NEVER treat a wrapped salt or manufacturer line as a separate item row!
             - Normalize expiryDate to YYYY-MM-DD (if invoice says MM/YY or MM/YYYY like 08/27, use the last day of that month, e.g. 2027-08-31).
             - Normalize invoiceDate to YYYY-MM-DD when readable.
             - Use numbers (not strings) for quantities, rates, discounts, taxes, and totals.
-            - If unitsPerPack is unclear, estimate from strip/box label (e.g. 10 for tablet strips, 1 for bottles/syrups).
+            - If Pack column shows 1x10 or 1x15, set unitsPerPack to 10 or 15 cleanly.
             - Never invent medicine lines not visible in the document.
             """;
 
@@ -276,7 +277,8 @@ public class HttpGeminiVisionClient implements GeminiVisionClient {
                         nullableDecimal(item.get("purchaseRatePerPack")),
                         nullableDecimal(item.get("discountPercent")),
                         nullableDecimal(item.get("taxRatePercent")),
-                        nullableDecimal(item.get("printedLineTotal"))
+                        nullableDecimal(item.get("printedLineTotal")),
+                        nullableString(item.get("manufacturerGuess"))
                 ));
             }
         }
@@ -301,6 +303,7 @@ public class HttpGeminiVisionClient implements GeminiVisionClient {
         Map<String, Object> lineProps = new LinkedHashMap<>();
         lineProps.put("rawMedicineName", Map.of("type", "STRING"));
         lineProps.put("genericSaltGuess", Map.of("type", "STRING", "nullable", true));
+        lineProps.put("manufacturerGuess", Map.of("type", "STRING", "nullable", true));
         lineProps.put("dosageFormGuess", Map.of("type", "STRING", "nullable", true));
         lineProps.put("batchNumber", Map.of("type", "STRING", "nullable", true));
         lineProps.put("expiryDate", Map.of("type", "STRING", "nullable", true));

@@ -14,13 +14,17 @@ import com.raysi.pharmaflow.customer.repository.CustomerCreditPaymentRepository;
 import com.raysi.pharmaflow.customer.repository.CustomerRepository;
 import com.raysi.pharmaflow.customer.repository.CustomerRevisionHistoryRepository;
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
+import com.raysi.pharmaflow.tenant.model.UserAccount;
+import com.raysi.pharmaflow.tenant.repository.UserAccountRepository;
 import com.raysi.pharmaflow.tenant.service.TenantService;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -52,11 +56,17 @@ public class CustomerServiceImpl implements CustomerService {
     private static final BigDecimal DEFAULT_LIMIT = new BigDecimal("5000.00");
     private static final BigDecimal NEAR_LIMIT_THRESHOLD = new BigDecimal("0.80");
     private static final Set<String> REPAYMENT_MODES = Set.of("CASH", "QR_DIGITAL", "CARD");
+    private static final Set<String> VALID_COUNTRY_CODES = Set.of("+977", "+91");
+    private static final Set<String> VALID_ID_DOC_TYPES = Set.of(
+            "CITIZENSHIP", "NATIONAL_ID_CARD", "VOTER_ID", "DRIVING_LICENSE", "PASSPORT"
+    );
     private static final long SOFT_DELETE_RETENTION_DAYS = 90L;
 
     private final CustomerRepository customerRepository;
     private final CustomerRevisionHistoryRepository revisionRepository;
     private final CustomerCreditPaymentRepository paymentRepository;
+    private final UserAccountRepository userAccountRepository;
+    private final PasswordEncoder passwordEncoder;
     private final TenantService tenantService;
     private final List<RefillNotificationProvider> refillProviders;
     private final ApplicationEventPublisher eventPublisher;
@@ -67,6 +77,8 @@ public class CustomerServiceImpl implements CustomerService {
             CustomerRepository customerRepository,
             CustomerRevisionHistoryRepository revisionRepository,
             CustomerCreditPaymentRepository paymentRepository,
+            UserAccountRepository userAccountRepository,
+            PasswordEncoder passwordEncoder,
             TenantService tenantService,
             List<RefillNotificationProvider> refillProviders,
             ApplicationEventPublisher eventPublisher,
@@ -76,6 +88,8 @@ public class CustomerServiceImpl implements CustomerService {
         this.customerRepository = customerRepository;
         this.revisionRepository = revisionRepository;
         this.paymentRepository = paymentRepository;
+        this.userAccountRepository = userAccountRepository;
+        this.passwordEncoder = passwordEncoder;
         this.tenantService = tenantService;
         this.refillProviders = refillProviders;
         this.eventPublisher = eventPublisher;
@@ -154,13 +168,19 @@ public class CustomerServiceImpl implements CustomerService {
     @Transactional
     public CustomerDtos.CustomerDto createCustomer(CustomerDtos.UpsertCustomerRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();
-        String phone = request.phone() != null ? request.phone().trim() : "";
-        if (!phone.isEmpty() && customerRepository.findByTenantIdAndPhoneAndDeletedAtIsNull(tenantId, phone).isPresent()) {
-            throw new BusinessRuleException("DUPLICATE_CUSTOMER_PHONE", "Customer already registered with phone: " + phone);
+        String countryCode = normalizeCountryCode(request.phoneCountryCode(), request.phone());
+        String phone = normalizePhoneNumber(request.phone(), countryCode);
+        if (!phone.isEmpty()
+                && customerRepository.findByTenantIdAndPhoneCountryCodeAndPhoneAndDeletedAtIsNull(tenantId, countryCode, phone).isPresent()) {
+            throw new BusinessRuleException(
+                    HttpStatus.CONFLICT,
+                    "DUPLICATE_CUSTOMER_PHONE",
+                    "Customer already registered with phone: " + countryCode + " " + phone
+            );
         }
         Customer customer = new Customer();
         customer.setTenantId(tenantId);
-        applyFields(customer, request, phone);
+        applyFields(customer, request, countryCode, phone);
         Instant now = Instant.now();
         customer.setCreatedAt(now);
         customer.setUpdatedAt(now);
@@ -183,14 +203,20 @@ public class CustomerServiceImpl implements CustomerService {
     public CustomerDtos.CustomerDto updateCustomer(Long id, CustomerDtos.UpsertCustomerRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();
         Customer customer = loadActiveCustomer(id, tenantId);
-        String phone = request.phone() != null ? request.phone().trim() : "";
-        if (!phone.isEmpty() && !phone.equals(customer.getPhone())
-                && customerRepository.findByTenantIdAndPhoneAndDeletedAtIsNull(tenantId, phone).isPresent()) {
-            throw new BusinessRuleException("DUPLICATE_CUSTOMER_PHONE", "Phone already assigned to another customer: " + phone);
+        String countryCode = normalizeCountryCode(request.phoneCountryCode(), request.phone());
+        String phone = normalizePhoneNumber(request.phone(), countryCode);
+        boolean phoneChanged = !phone.equals(customer.getPhone()) || !countryCode.equals(customer.getPhoneCountryCode());
+        if (!phone.isEmpty() && phoneChanged
+                && customerRepository.findByTenantIdAndPhoneCountryCodeAndPhoneAndDeletedAtIsNull(tenantId, countryCode, phone).isPresent()) {
+            throw new BusinessRuleException(
+                    HttpStatus.CONFLICT,
+                    "DUPLICATE_CUSTOMER_PHONE",
+                    "Phone already assigned to another customer: " + countryCode + " " + phone
+            );
         }
 
         Map<String, Object> beforeSnap = snapshotOf(customer);
-        applyFields(customer, request, phone);
+        applyFields(customer, request, countryCode, phone);
         customer.setUpdatedAt(Instant.now());
         Customer saved = customerRepository.saveAndFlush(customer);
         Map<String, Object> afterSnap = snapshotOf(saved);
@@ -226,35 +252,46 @@ public class CustomerServiceImpl implements CustomerService {
         UUID tenantId = SecurityUtils.currentTenantId();
         Customer customer = loadActiveCustomer(id, tenantId);
         String reason = request != null && request.reason() != null ? request.reason().trim() : "";
-        boolean override = request != null && request.adminOverride();
 
+        // Strict business rule: block deleting any customer while Khata receivable > 0
         if (customer.getCreditBalance().compareTo(BigDecimal.ZERO) > 0) {
-            boolean isAdmin = "ADMIN".equalsIgnoreCase(SecurityUtils.currentUser().role());
-            if (!override || !isAdmin || reason.isBlank()) {
-                throw new BusinessRuleException(
-                        "CUSTOMER_HAS_OPEN_CREDIT",
-                        "Customer " + customer.getName() + " has outstanding Khata balance ("
-                                + customer.getCreditBalance()
-                                + "). Settle dues or provide an Admin Override with deletion reason."
-                );
-            }
+            throw new BusinessRuleException(
+                    HttpStatus.CONFLICT,
+                    "CUSTOMER_HAS_OPEN_CREDIT",
+                    "Cannot delete customer " + customer.getName() + " while "
+                            + customer.getCreditBalance().setScale(2, RoundingMode.HALF_UP)
+                            + " Khata balance is pending recovery. Settle or adjust balance first."
+            );
+        }
+
+        String suppliedPassword = request != null && request.currentPassword() != null
+                ? request.currentPassword()
+                : "";
+        String actor = SecurityUtils.currentUsername();
+        UserAccount actorAccount = userAccountRepository.findByTenantIdAndUsernameIgnoreCase(tenantId, actor)
+                .orElseThrow(() -> new BusinessRuleException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Operator account not found."));
+        if (suppliedPassword.isBlank() || !passwordEncoder.matches(suppliedPassword, actorAccount.getPasswordHash())) {
+            throw new BusinessRuleException(
+                    HttpStatus.UNAUTHORIZED,
+                    "INVALID_PASSWORD",
+                    "Current password verification failed. Customer deletion cancelled."
+            );
         }
 
         Map<String, Object> beforeSnap = snapshotOf(customer);
         Instant now = Instant.now();
         Instant purgeAfter = now.plus(SOFT_DELETE_RETENTION_DAYS, ChronoUnit.DAYS);
-        String actor = SecurityUtils.currentUsername();
 
         customer.setActive(false);
         customer.setDeletedAt(now);
         customer.setPurgeAfter(purgeAfter);
         customer.setDeletedByUsername(actor);
-        customer.setDeletionReason(reason.isBlank() ? "Soft deleted to 90-day vault" : reason);
+        customer.setDeletionReason(reason.isBlank() ? "Archived to 90-day Deleted Vault" : reason);
         customer.setUpdatedAt(now);
         Customer saved = customerRepository.saveAndFlush(customer);
         Map<String, Object> afterSnap = snapshotOf(saved);
 
-        String summary = "Moved to 90-day recovery vault by @" + actor
+        String summary = "Moved to 90-day Deleted Vault by @" + actor
                 + (reason.isBlank() ? "" : " (" + reason + ")");
         recordRevision(tenantId, Objects.requireNonNull(saved.getId()), "SOFT_DELETED", beforeSnap, afterSnap, summary);
         eventPublisher.publishEvent(new AuditLogEvent(
@@ -280,11 +317,14 @@ public class CustomerServiceImpl implements CustomerService {
         if (customer.getDeletedAt() == null) {
             throw new BusinessRuleException("CUSTOMER_NOT_DELETED", "Customer " + customer.getName() + " is already active.");
         }
+        String countryCode = customer.getPhoneCountryCode();
         String phone = customer.getPhone().trim();
-        if (!phone.isEmpty() && customerRepository.findByTenantIdAndPhoneAndDeletedAtIsNull(tenantId, phone).isPresent()) {
+        if (!phone.isEmpty()
+                && customerRepository.findByTenantIdAndPhoneCountryCodeAndPhoneAndDeletedAtIsNull(tenantId, countryCode, phone).isPresent()) {
             throw new BusinessRuleException(
+                    HttpStatus.CONFLICT,
                     "DUPLICATE_CUSTOMER_PHONE",
-                    "Cannot restore because another active customer already uses phone " + phone
+                    "Cannot restore because another active customer already uses phone " + countryCode + " " + phone
             );
         }
 
@@ -436,23 +476,52 @@ public class CustomerServiceImpl implements CustomerService {
     @Override
     @Transactional
     public void applyCreditSaleCharge(Long customerId, BigDecimal creditAmount) {
+        applyCreditSaleCharge(customerId, creditAmount, null);
+    }
+
+    @Override
+    @Transactional
+    public void applyCreditSaleCharge(Long customerId, BigDecimal creditAmount, @Nullable String invoiceNumber) {
         if (creditAmount.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
         UUID tenantId = SecurityUtils.currentTenantId();
         Customer customer = loadActiveCustomer(customerId, tenantId);
-        BigDecimal nextBalance = customer.getCreditBalance().add(creditAmount).setScale(2, RoundingMode.HALF_UP);
-        if (nextBalance.compareTo(customer.getCreditLimit()) > 0) {
+        BigDecimal currentUsed = customer.getCreditBalance().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal creditLimit = customer.getCreditLimit().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal available = creditLimit.subtract(currentUsed).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal nextBalance = currentUsed.add(creditAmount).setScale(2, RoundingMode.HALF_UP);
+        if (nextBalance.compareTo(creditLimit) > 0) {
             throw new BusinessRuleException(
+                    HttpStatus.CONFLICT,
                     "CREDIT_LIMIT_EXCEEDED",
-                    "Credit sale (" + creditAmount + ") exceeds limit for " + customer.getName()
-                            + " (current balance: " + customer.getCreditBalance()
-                            + ", limit: " + customer.getCreditLimit() + ")."
+                    "Credit debit (" + creditAmount + ") exceeds available credit for " + customer.getName()
+                            + " — Credit Limit: " + creditLimit
+                            + ", Credit Used: " + currentUsed
+                            + ", Available Credit: " + available + "."
             );
         }
         customer.setCreditBalance(nextBalance);
         customer.setUpdatedAt(Instant.now());
         customerRepository.saveAndFlush(customer);
+
+        TenantDtos.TerminalDto terminal = tenantService.resolveCurrentTerminal();
+        CustomerCreditPayment debitEntry = new CustomerCreditPayment();
+        debitEntry.setTenantId(tenantId);
+        debitEntry.setCustomerId(customerId);
+        debitEntry.setAmount(creditAmount.setScale(2, RoundingMode.HALF_UP));
+        debitEntry.setPaymentMode("KHATA_DEBIT");
+        debitEntry.setTransactionType("KHATA_DEBIT");
+        debitEntry.setReferenceNo(invoiceNumber != null ? invoiceNumber.trim() : "");
+        debitEntry.setNotes(invoiceNumber != null && !invoiceNumber.isBlank()
+                ? "Unpaid balance debited from " + invoiceNumber.trim()
+                : "POS Khata credit charge");
+        debitEntry.setReceivedBy(SecurityUtils.currentUsername());
+        debitEntry.setTerminalId(terminal.id());
+        debitEntry.setTerminalCode(terminal.code());
+        debitEntry.setTerminalDisplayName(terminal.displayName());
+        debitEntry.setCreatedAt(Instant.now());
+        paymentRepository.saveAndFlush(debitEntry);
     }
 
     @Override
@@ -569,6 +638,7 @@ public class CustomerServiceImpl implements CustomerService {
                        sb.customer_id,
                        COALESCE(NULLIF(c.name, ''), sb.customer_name) AS resolved_customer_name,
                        COALESCE(NULLIF(c.phone, ''), sb.customer_phone) AS resolved_customer_phone,
+                       COALESCE(c.phone_country_code, '+977') AS resolved_country_code,
                        sbi.item_id,
                        sbi.item_brand_name,
                        sbi.quantity,
@@ -604,7 +674,9 @@ public class CustomerServiceImpl implements CustomerService {
                     long cidVal = rs.getLong("customer_id");
                     Long customerId = rs.wasNull() ? null : cidVal;
                     String customerName = rs.getString("resolved_customer_name");
-                    String customerPhone = rs.getString("resolved_customer_phone");
+                    String rawPhone = rs.getString("resolved_customer_phone");
+                    String cc = rs.getString("resolved_country_code");
+                    String customerPhone = buildFullDialPhone(cc, rawPhone);
                     String medName = rs.getString("item_brand_name");
                     int qty = rs.getInt("quantity");
                     String sellMode = rs.getString("sell_unit_mode");
@@ -665,6 +737,7 @@ public class CustomerServiceImpl implements CustomerService {
                 """
                 SELECT COALESCE(NULLIF(c.name, ''), sb.customer_name) AS customer_name,
                        COALESCE(NULLIF(c.phone, ''), sb.customer_phone) AS customer_phone,
+                       COALESCE(c.phone_country_code, '+977') AS country_code,
                        sbi.item_brand_name,
                        sbi.expected_refill_date
                 FROM sales_bill_items sbi
@@ -676,7 +749,7 @@ public class CustomerServiceImpl implements CustomerService {
                     Date d = rs.getDate("expected_refill_date");
                     return new LineRow(
                             rs.getString("customer_name"),
-                            rs.getString("customer_phone"),
+                            buildFullDialPhone(rs.getString("country_code"), rs.getString("customer_phone")),
                             rs.getString("item_brand_name"),
                             d != null ? d.toLocalDate() : LocalDate.now()
                     );
@@ -812,7 +885,10 @@ public class CustomerServiceImpl implements CustomerService {
     private Map<String, Object> snapshotOf(Customer c) {
         Map<String, Object> snap = new LinkedHashMap<>();
         snap.put("name", c.getName());
+        snap.put("phoneCountryCode", c.getPhoneCountryCode());
         snap.put("phone", c.getPhone());
+        snap.put("idDocumentType", c.getIdDocumentType() != null ? c.getIdDocumentType() : "");
+        snap.put("idDocumentNumber", c.getIdDocumentNumber() != null ? c.getIdDocumentNumber() : "");
         snap.put("address", c.getAddress());
         snap.put("creditLimit", c.getCreditLimit().setScale(2, RoundingMode.HALF_UP).toPlainString());
         snap.put("chronicNotes", c.getChronicNotes());
@@ -828,7 +904,10 @@ public class CustomerServiceImpl implements CustomerService {
         record FieldSpec(String key, String label) {}
         List<FieldSpec> tracked = List.of(
                 new FieldSpec("name", "Name"),
+                new FieldSpec("phoneCountryCode", "Country Code"),
                 new FieldSpec("phone", "Phone"),
+                new FieldSpec("idDocumentType", "ID Document Type"),
+                new FieldSpec("idDocumentNumber", "ID Document Number"),
                 new FieldSpec("address", "Address"),
                 new FieldSpec("creditLimit", "Credit Limit"),
                 new FieldSpec("chronicNotes", "Chronic Notes")
@@ -911,14 +990,87 @@ public class CustomerServiceImpl implements CustomerService {
                 .orElseThrow(() -> new NotFoundException("Customer not found: " + id));
     }
 
-    private void applyFields(Customer customer, CustomerDtos.UpsertCustomerRequest request, String phone) {
+    private void applyFields(
+            Customer customer,
+            CustomerDtos.UpsertCustomerRequest request,
+            String countryCode,
+            String phone
+    ) {
         customer.setName(request.name().trim());
+        customer.setPhoneCountryCode(countryCode);
         customer.setPhone(phone);
         customer.setAddress(request.address() != null ? request.address().trim() : "");
         if (request.creditLimit() != null) {
             customer.setCreditLimit(request.creditLimit().setScale(2, RoundingMode.HALF_UP));
         }
         customer.setChronicNotes(request.chronicNotes() != null ? request.chronicNotes().trim() : "");
+        String docType = normalizeIdDocType(request.idDocumentType());
+        String docNum = request.idDocumentNumber() != null ? request.idDocumentNumber().trim() : "";
+        if (docType == null && !docNum.isEmpty()) {
+            throw new BusinessRuleException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_KYC_DOCUMENT",
+                    "Select an ID Document Type when entering an ID document number."
+            );
+        }
+        customer.setIdDocumentType(docType);
+        customer.setIdDocumentNumber(docType != null && !docNum.isEmpty() ? docNum : null);
+    }
+
+    private static String normalizeCountryCode(@Nullable String rawCode, @Nullable String rawPhone) {
+        if (rawCode != null && !rawCode.isBlank()) {
+            String trimmed = rawCode.trim();
+            if ("+91".equals(trimmed) || "91".equals(trimmed)) return "+91";
+            if ("+977".equals(trimmed) || "977".equals(trimmed)) return "+977";
+            throw new BusinessRuleException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_COUNTRY_CODE",
+                    "Country code must be +977 (Nepal) or +91 (India)."
+            );
+        }
+        if (rawPhone != null) {
+            String p = rawPhone.trim();
+            if (p.startsWith("+91")) return "+91";
+        }
+        return "+977";
+    }
+
+    private static String normalizePhoneNumber(@Nullable String rawPhone, String countryCode) {
+        if (rawPhone == null || rawPhone.isBlank()) {
+            return "";
+        }
+        String trimmed = rawPhone.trim();
+        String ccDigits = countryCode.replace("+", "");
+        if (trimmed.startsWith("+" + ccDigits)) {
+            trimmed = trimmed.substring(ccDigits.length() + 1).replaceFirst("^[\\s\\-]+", "");
+        }
+        return trimmed;
+    }
+
+    private static String buildFullDialPhone(@Nullable String countryCode, @Nullable String phone) {
+        String p = phone != null ? phone.trim() : "";
+        if (p.isEmpty()) return "";
+        if (p.startsWith("+")) return p;
+        String cc = countryCode != null && !countryCode.isBlank() ? countryCode.trim() : "+977";
+        return cc + " " + p;
+    }
+
+    private static @Nullable String normalizeIdDocType(@Nullable String rawDocType) {
+        if (rawDocType == null || rawDocType.isBlank()) {
+            return null;
+        }
+        String upper = rawDocType.trim().toUpperCase(Locale.ROOT);
+        if ("NONE".equals(upper)) {
+            return null;
+        }
+        if (!VALID_ID_DOC_TYPES.contains(upper)) {
+            throw new BusinessRuleException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_KYC_DOCUMENT_TYPE",
+                    "Unsupported ID document type: " + upper
+            );
+        }
+        return upper;
     }
 
     private CustomerDtos.CustomerDto toDto(Customer c, @Nullable Instant lastTransactionAt) {
@@ -942,7 +1094,10 @@ public class CustomerServiceImpl implements CustomerService {
                 c.getPurgeAfter(),
                 c.getDeletedByUsername(),
                 c.getDeletionReason(),
-                daysUntilPurge
+                daysUntilPurge,
+                c.getPhoneCountryCode(),
+                c.getIdDocumentType(),
+                c.getIdDocumentNumber()
         );
     }
 
@@ -959,7 +1114,8 @@ public class CustomerServiceImpl implements CustomerService {
                 p.getTerminalId(),
                 p.getTerminalCode(),
                 p.getTerminalDisplayName(),
-                p.getCreatedAt()
+                p.getCreatedAt(),
+                p.getTransactionType()
         );
     }
 }

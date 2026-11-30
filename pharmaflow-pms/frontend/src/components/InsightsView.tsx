@@ -24,6 +24,7 @@ import {
   RefillChannelDto,
   StoreSettingsDto,
 } from '../types';
+import { DistributorWhatsappModal, WhatsappOrderLine } from './DistributorWhatsappModal';
 import { formatMoney } from '../utils/formatters';
 
 interface InsightsViewProps {
@@ -51,6 +52,42 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [remindingId, setRemindingId] = useState<number | null>(null);
   const [customMessageByItem, setCustomMessageByItem] = useState<Record<number, string>>({});
+  const [waPoLines, setWaPoLines] = useState<WhatsappOrderLine[] | null>(null);
+
+  const openInsightsWhatsappPo = () => {
+    if (!overview) return;
+    const byItem = new Map<number, WhatsappOrderLine>();
+    for (const sr of overview.smartReorderItems) {
+      byItem.set(sr.itemId, {
+        itemId: sr.itemId,
+        brandName: sr.brandName,
+        currentStockLabel: `${sr.currentAvailableUnits} u / Min ${sr.reorderLevelUnits} u`,
+        reasonTag: 'REORDER',
+        suggestedPacks: Math.max(1, Math.ceil(sr.recommendedOrderUnits / 10)),
+        unitsPerPack: 10,
+        included: true,
+      });
+    }
+    for (const exp of overview.topExpiringBatches) {
+      if (exp.daysToExpiry <= 90) {
+        const existing = byItem.get(exp.itemId);
+        if (existing) {
+          existing.reasonTag = 'LOW_AND_EXPIRING';
+        } else {
+          byItem.set(exp.itemId, {
+            itemId: exp.itemId,
+            brandName: exp.brandName,
+            currentStockLabel: `${exp.baseUnitsAvailable} u expiring in ${exp.daysToExpiry}d (${exp.expiryDate})`,
+            reasonTag: 'NEAR_EXPIRY',
+            suggestedPacks: 2,
+            unitsPerPack: 10,
+            included: true,
+          });
+        }
+      }
+    }
+    setWaPoLines(Array.from(byItem.values()));
+  };
 
   const loadInsights = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -603,9 +640,21 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
             </div>
 
             <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-              <div className="p-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center gap-1.5 font-semibold text-[#0F172A]">
-                <AlertTriangle className="w-4 h-4 text-[#B45309]" />
-                <span>Smart Reorder & Daily Stockout Risk</span>
+              <div className="p-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-[#0F172A]">
+                  <AlertTriangle className="w-4 h-4 text-[#B45309]" />
+                  <span>Smart Reorder & Daily Stockout Risk</span>
+                </div>
+                {(overview.smartReorderItems.length > 0 || overview.topExpiringBatches.some((b) => b.daysToExpiry <= 90)) && (
+                  <button
+                    type="button"
+                    onClick={openInsightsWhatsappPo}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#BBF7D0] bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] text-[11px] font-semibold cursor-pointer"
+                  >
+                    <MessageCircle className="w-3 h-3" />
+                    <span>WhatsApp Order List</span>
+                  </button>
+                )}
               </div>
               <div className="divide-y divide-[#E2E8F0] max-h-[240px] overflow-y-auto">
                 {overview.smartReorderItems.length === 0 ? (
@@ -712,6 +761,14 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
           </div>
         </>
       )}
+
+      <DistributorWhatsappModal
+        open={waPoLines !== null}
+        onClose={() => setWaPoLines(null)}
+        pharmacyName={storeSettings.storeName}
+        initialLines={waPoLines ?? []}
+        subtitle="Generated from Smart Reorder velocity forecasts & <=90-day expiring capital batches."
+      />
     </div>
   );
 };

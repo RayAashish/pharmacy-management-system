@@ -272,41 +272,39 @@ public class PurchaseScannerService {
                     String pdfText = stripper.getText(doc);
                     boolean digitalTextPresent = pdfText != null && pdfText.replaceAll("\\s+", "").length() >= 120;
 
-                    if (digitalTextPresent) {
-                        InvoiceOcrDtos.GeminiExtractedInvoice parsed = DigitalPdfInvoiceParser.parse(pdfText);
-                        if (!parsed.lineItems().isEmpty()) {
-                            extracted = parsed;
-                            engineUsed = InvoiceScanLog.ExtractionEngine.PDFBOX_DIGITAL;
-                        } else if (apiKey != null && !apiKey.isBlank()) {
-                            extracted = geminiVisionClient.extractFromDigitalText(
+                    if (apiKey != null && !apiKey.isBlank()) {
+                        // Priority routing: Gemini Vision multimodal handles multi-line brand/salt/manufacturer cells accurately even on digital PDFs.
+                        try {
+                            PDFRenderer renderer = new PDFRenderer(doc);
+                            int pageCount = Math.min(doc.getNumberOfPages(), MAX_RENDERED_PDF_PAGES);
+                            List<byte[]> renderedPages = new ArrayList<>(pageCount);
+                            for (int i = 0; i < pageCount; i++) {
+                                BufferedImage bim = renderer.renderImageWithDPI(i, 150f, ImageType.RGB);
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                ImageIO.write(bim, "png", baos);
+                                renderedPages.add(baos.toByteArray());
+                            }
+                            extracted = geminiVisionClient.extractFromImages(
                                     apiKey,
                                     settings.getPreferredVisionModel(),
-                                    pdfText
+                                    renderedPages,
+                                    "image/png",
+                                    digitalTextPresent ? pdfText : null
                             );
                             engineUsed = InvoiceScanLog.ExtractionEngine.GEMINI_2_5_FLASH;
-                        } else {
-                            extracted = parsed;
+                        } catch (Exception geminiEx) {
+                            if (!digitalTextPresent) {
+                                throw geminiEx;
+                            }
+                            extracted = DigitalPdfInvoiceParser.parseDocument(doc, pdfText);
                             engineUsed = InvoiceScanLog.ExtractionEngine.PDFBOX_DIGITAL;
                         }
+                    } else if (digitalTextPresent) {
+                        extracted = DigitalPdfInvoiceParser.parseDocument(doc, pdfText);
+                        engineUsed = InvoiceScanLog.ExtractionEngine.PDFBOX_DIGITAL;
                     } else {
-                        String requiredKey = requireGeminiKey(apiKey);
-                        PDFRenderer renderer = new PDFRenderer(doc);
-                        int pageCount = Math.min(doc.getNumberOfPages(), MAX_RENDERED_PDF_PAGES);
-                        List<byte[]> renderedPages = new ArrayList<>(pageCount);
-                        for (int i = 0; i < pageCount; i++) {
-                            BufferedImage bim = renderer.renderImageWithDPI(i, 200f, ImageType.RGB);
-                            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                            ImageIO.write(bim, "png", baos);
-                            renderedPages.add(baos.toByteArray());
-                        }
-                        extracted = geminiVisionClient.extractFromImages(
-                                requiredKey,
-                                settings.getPreferredVisionModel(),
-                                renderedPages,
-                                "image/png",
-                                pdfText
-                        );
-                        engineUsed = InvoiceScanLog.ExtractionEngine.GEMINI_2_5_FLASH;
+                        requireGeminiKey(apiKey);
+                        throw new BusinessRuleException("GEMINI_KEY_REQUIRED", "Scanned PDF requires a Gemini API key.");
                     }
                 }
             } else {
@@ -569,11 +567,11 @@ public class PurchaseScannerService {
                 raw.genericSaltGuess() != null ? raw.genericSaltGuess().trim() : (matchedStrong ? topMatch.genericSalt() : ""),
                 dosageGuess,
                 unitTypeGuess,
+                unitsPerPack,
                 batch,
                 expiry,
                 packs,
                 free,
-                unitsPerPack,
                 mrp,
                 rate,
                 discountPct,
@@ -585,9 +583,17 @@ public class PurchaseScannerService {
                 matchedStrong ? topMatch.id() : null,
                 topMatch != null ? topMatch.score() : 0.0,
                 !matchedStrong,
-                suggestions
+                suggestions,
+                raw.manufacturerGuess() != null ? raw.manufacturerGuess().trim() : null
         );
     }
+
+    private static final Set<String> DOSAGE_NOISE_WORDS = Set.of(
+            "tablet", "tablets", "tab", "tabs", "capsule", "capsules", "cap", "caps",
+            "syrup", "syp", "suspension", "susp", "injection", "inj", "cream", "ointment",
+            "gel", "drops", "drop", "strip", "strips", "bottle", "pack", "vial", "pcs",
+            "100ml", "200ml", "60ml", "50ml", "30ml", "10ml", "15ml"
+    );
 
     private List<InvoiceOcrDtos.CatalogMatchSuggestion> rankCatalogMatches(
             String rawName,
@@ -595,31 +601,36 @@ public class PurchaseScannerService {
             List<MedicineItem> catalog
     ) {
         String normTarget = normalizeText(rawName);
-        String compactTarget = normTarget.replace(" ", "");
-        Set<String> targetTokens = Arrays.stream(normTarget.split("\\s+"))
-                .filter(s -> s.length() >= 2)
+        String strippedTarget = stripDosageNoise(normTarget);
+        String compactTarget = strippedTarget.replace(" ", "");
+        Set<String> targetTokens = Arrays.stream(strippedTarget.split("\\s+"))
+                .filter(s -> !s.isBlank() && (s.length() >= 2 || s.matches("\\d+")))
                 .collect(Collectors.toSet());
 
         List<InvoiceOcrDtos.CatalogMatchSuggestion> scored = new ArrayList<>();
         for (MedicineItem m : catalog) {
+            String normBrand = normalizeText(m.getBrandName());
+            String strippedBrand = stripDosageNoise(normBrand);
+            String compactBrand = strippedBrand.replace(" ", "");
             double score;
             if (m.getSku().equalsIgnoreCase(rawName.trim())
                     || (m.getBarcode() != null && m.getBarcode().equalsIgnoreCase(rawName.trim()))) {
                 score = 1.00;
             } else if (m.getBrandName().equalsIgnoreCase(rawName.trim())
-                    || normalizeText(m.getBrandName()).replace(" ", "").equals(compactTarget)) {
+                    || normBrand.replace(" ", "").equals(normTarget.replace(" ", ""))) {
                 score = 0.98;
+            } else if (!compactBrand.isEmpty() && compactBrand.equals(compactTarget)) {
+                score = 0.96;
             } else {
-                String normBrand = normalizeText(m.getBrandName());
                 String normSalt = normalizeText(m.getGenericSalt());
-                double brandSim = similarity(normTarget, normBrand);
+                double brandSim = Math.max(similarity(normTarget, normBrand), similarity(strippedTarget, strippedBrand));
                 double saltSim = genericSaltGuess != null && !genericSaltGuess.isBlank()
                         ? similarity(normalizeText(genericSaltGuess), normSalt)
-                        : similarity(normTarget, normSalt) * 0.85;
-                long sharedTokens = Arrays.stream(normBrand.split("\\s+"))
+                        : similarity(strippedTarget, normSalt) * 0.85;
+                long sharedTokens = Arrays.stream(strippedBrand.split("\\s+"))
                         .filter(targetTokens::contains)
                         .count();
-                double tokenBoost = targetTokens.isEmpty() ? 0.0 : (double) sharedTokens / Math.max(targetTokens.size(), 1) * 0.20;
+                double tokenBoost = targetTokens.isEmpty() ? 0.0 : (double) sharedTokens / Math.max(targetTokens.size(), 1) * 0.25;
                 score = Math.min(0.95, Math.max(brandSim, saltSim) + tokenBoost);
             }
 
@@ -670,6 +681,14 @@ public class PurchaseScannerService {
 
     private static String normalizeText(String s) {
         return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9\\s]", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private static String stripDosageNoise(String norm) {
+        String joined = Arrays.stream(norm.split("\\s+"))
+                .filter(t -> !t.isBlank() && !DOSAGE_NOISE_WORDS.contains(t))
+                .collect(Collectors.joining(" "))
+                .trim();
+        return joined.isEmpty() ? norm : joined;
     }
 
     private static @Nullable Long matchSupplierId(@Nullable String extractedName, List<Supplier> suppliers) {

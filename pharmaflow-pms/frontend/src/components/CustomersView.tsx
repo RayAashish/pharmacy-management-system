@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   Clock,
   CreditCard,
   Edit3,
+  FileText,
   History,
+  Lock,
   MessageCircle,
   Plus,
   Printer,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
   UserCheck,
   Users,
@@ -23,6 +25,7 @@ import { pharmaApi } from '../services/pharmaApi';
 import { subscribeRealtime } from '../services/realtimeSync';
 import {
   CustomerDto,
+  CustomerInvoiceSummaryDto,
   CustomerLedgerDto,
   CustomerRevisionDto,
   RefillAlertDto,
@@ -33,7 +36,57 @@ import {
 import { ReceiptPreviewModal } from './ReceiptPreviewModal';
 import { ReturnReceiptModal } from './ReturnReceiptModal';
 import { formatDualDate } from '../utils/dateCalendar';
-import { formatMoney } from '../utils/formatters';
+import { formatMoney, round2 } from '../utils/formatters';
+
+const formatCustomerPhone = (c: Pick<CustomerDto, 'phone' | 'phoneCountryCode'>): string => {
+  const p = (c.phone ?? '').trim();
+  if (!p) return 'No phone';
+  if (p.startsWith('+')) return p;
+  return `${c.phoneCountryCode || '+977'} ${p}`;
+};
+
+const formatDocTypeLabel = (docType?: string | null): string => {
+  switch (docType) {
+    case 'CITIZENSHIP':
+      return 'Citizenship';
+    case 'NATIONAL_ID_CARD':
+      return 'National ID (NID)';
+    case 'VOTER_ID':
+      return 'Voter ID';
+    case 'DRIVING_LICENSE':
+      return 'Driving License';
+    case 'PASSPORT':
+      return 'Passport';
+    default:
+      return '';
+  }
+};
+
+const buildDirectWhatsappUrl = (
+  c: CustomerDto,
+  storeName: string,
+  currency: string,
+  refills: RefillAlertDto[]
+): string | null => {
+  const rawPhone = (c.phone ?? '').trim();
+  if (!rawPhone) return null;
+  const full = rawPhone.startsWith('+') ? rawPhone : `${c.phoneCountryCode || '+977'}${rawPhone}`;
+  const digits = full.replace(/\D/g, '');
+  if (!digits) return null;
+
+  let msg: string;
+  if (c.creditBalance > 0) {
+    msg = `Namaste ${c.name} ji, polite Khata reminder from ${storeName}: you have an outstanding due balance of ${formatMoney(c.creditBalance, currency)}. Kindly settle at your convenience. Thank you!`;
+  } else {
+    const upcomingRefill = refills.find((r) => r.customerId === c.id);
+    if (upcomingRefill) {
+      msg = `Namaste ${c.name} ji, gentle reminder from ${storeName}: your ${upcomingRefill.medicineName} (${upcomingRefill.courseDays}-day course) is due for refill on ${upcomingRefill.expectedRefillDate}. Reply YES if you'd like us to keep it packed!`;
+    } else {
+      msg = `Namaste ${c.name} ji, warm greetings from ${storeName}! Let us know anytime if you need medicines or prescription refills.`;
+    }
+  }
+  return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+};
 
 interface CustomersViewProps {
   storeSettings: StoreSettingsDto;
@@ -60,7 +113,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [showNewModal, setShowNewModal] = useState(false);
   const [form, setForm] = useState({
     name: '',
+    phoneCountryCode: '+977',
     phone: '',
+    idDocumentType: 'NONE',
+    idDocumentNumber: '',
     address: '',
     creditLimit: '5000',
     chronicNotes: '',
@@ -70,7 +126,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [editingCustomer, setEditingCustomer] = useState<CustomerDto | null>(null);
   const [editForm, setEditForm] = useState({
     name: '',
+    phoneCountryCode: '+977',
     phone: '',
+    idDocumentType: 'NONE',
+    idDocumentNumber: '',
     address: '',
     creditLimit: '5000',
     chronicNotes: '',
@@ -82,12 +141,22 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [historyRows, setHistoryRows] = useState<CustomerRevisionDto[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
-  // 90-Day Soft-Delete & Restore state
+  // 90-Day Password-Gated Soft-Delete & Restore state
   const [deleteTarget, setDeleteTarget] = useState<CustomerDto | null>(null);
   const [deleteReason, setDeleteReason] = useState('');
-  const [deleteAdminOverride, setDeleteAdminOverride] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
   const [deletingCustomer, setDeletingCustomer] = useState(false);
   const [restoringId, setRestoringId] = useState<number | null>(null);
+
+  // Lazy-Loaded Searchable "See All Invoices" Drawer/Modal state
+  const [allInvoicesCustomer, setAllInvoicesCustomer] = useState<CustomerDto | null>(null);
+  const [allInvoicesRows, setAllInvoicesRows] = useState<CustomerInvoiceSummaryDto[]>([]);
+  const [allInvoicesTotal, setAllInvoicesTotal] = useState(0);
+  const [allInvoicesPage, setAllInvoicesPage] = useState(0);
+  const [allInvoicesHasNext, setAllInvoicesHasNext] = useState(false);
+  const [allInvoicesQuery, setAllInvoicesQuery] = useState('');
+  const [loadingAllInvoices, setLoadingAllInvoices] = useState(false);
 
   const [repayAmount, setRepayAmount] = useState('');
   const [repayMode, setRepayMode] = useState<'CASH' | 'QR_DIGITAL' | 'CARD'>('CASH');
@@ -183,7 +252,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     setEditingCustomer(c);
     setEditForm({
       name: c.name,
+      phoneCountryCode: c.phoneCountryCode || '+977',
       phone: c.phone ?? '',
+      idDocumentType: c.idDocumentType || 'NONE',
+      idDocumentNumber: c.idDocumentNumber ?? '',
       address: c.address ?? '',
       creditLimit: String(c.creditLimit ?? 5000),
       chronicNotes: c.chronicNotes ?? '',
@@ -197,7 +269,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     try {
       const updated = await pharmaApi.updateCustomer(editingCustomer.id, {
         name: editForm.name.trim(),
+        phoneCountryCode: editForm.phoneCountryCode,
         phone: editForm.phone.trim(),
+        idDocumentType: editForm.idDocumentType === 'NONE' ? null : editForm.idDocumentType,
+        idDocumentNumber: editForm.idDocumentNumber.trim() || null,
         address: editForm.address.trim(),
         creditLimit: Number.parseFloat(editForm.creditLimit) || 5000,
         chronicNotes: editForm.chronicNotes.trim(),
@@ -237,43 +312,90 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   };
 
   const openDeleteModal = (c: CustomerDto) => {
+    if (c.creditBalance > 0) {
+      setFeedback({
+        kind: 'error',
+        text: `Cannot delete ${c.name} while ${formatMoney(c.creditBalance, currency)} Khata balance is pending recovery. Settle balance first.`,
+      });
+      return;
+    }
     setDeleteTarget(c);
     setDeleteReason('');
-    setDeleteAdminOverride(false);
+    setDeletePassword('');
+    setDeleteModalError(null);
   };
 
   const handleConfirmDelete = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deleteTarget) return;
-    if (deleteTarget.creditBalance > 0 && (!deleteAdminOverride || !deleteReason.trim())) {
-      setFeedback({
-        kind: 'error',
-        text: 'Customer has open Khata credit balance: Admin override checkbox and written reason are required.',
-      });
+    if (!deletePassword.trim()) {
+      setDeleteModalError('Enter your current password to confirm deletion.');
       return;
     }
     setDeletingCustomer(true);
+    setDeleteModalError(null);
     try {
+      await pharmaApi.verifyCredentials({ password: deletePassword });
       await pharmaApi.deleteCustomer(deleteTarget.id, {
         reason: deleteReason.trim(),
-        adminOverride: deleteAdminOverride,
+        currentPassword: deletePassword,
       });
       const removedName = deleteTarget.name;
       setDeleteTarget(null);
+      setDeletePassword('');
       setLedger(null);
       setSelectedId(null);
       setFeedback({
         kind: 'success',
-        text: `Moved "${removedName}" to Deleted Vault (retained 90 days with audit history before auto-purge).`,
+        text: `Moved "${removedName}" to Deleted Vault (90-day retention). Switch to "Deleted Vault (90d)" to view or restore.`,
       });
       await loadCustomers();
     } catch (err) {
-      setFeedback({
-        kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Failed to delete customer',
-      });
+      setDeleteModalError(
+        err instanceof ApiError ? err.message : 'Password verification failed or deletion rejected.'
+      );
     } finally {
       setDeletingCustomer(false);
+    }
+  };
+
+  const fetchPagedCustomerInvoices = useCallback(
+    async (customerId: number, page: number, qStr: string, append: boolean) => {
+      setLoadingAllInvoices(true);
+      try {
+        const res = await pharmaApi.getCustomerInvoices(customerId, page, 10, qStr);
+        setAllInvoicesRows((prev) => (append ? [...prev, ...res.content] : res.content));
+        setAllInvoicesTotal(res.totalElements);
+        setAllInvoicesPage(res.page);
+        setAllInvoicesHasNext(res.hasNext);
+      } catch (err) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof ApiError ? err.message : 'Failed to load paginated invoices',
+        });
+      } finally {
+        setLoadingAllInvoices(false);
+      }
+    },
+    []
+  );
+
+  const openAllInvoicesModal = (c: CustomerDto) => {
+    setAllInvoicesCustomer(c);
+    setAllInvoicesQuery('');
+    setAllInvoicesRows([]);
+    void fetchPagedCustomerInvoices(c.id, 0, '', false);
+  };
+
+  const handleOpenInvoiceReceipt = async (invoiceId: number) => {
+    try {
+      const full = await pharmaApi.getBill(invoiceId);
+      setPreviewBill(full);
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to load receipt details',
+      });
     }
   };
 
@@ -335,13 +457,26 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     try {
       const created = await pharmaApi.createCustomer({
         name: form.name.trim(),
+        phoneCountryCode: form.phoneCountryCode,
         phone: form.phone.trim(),
+        idDocumentType: form.idDocumentType === 'NONE' ? null : form.idDocumentType,
+        idDocumentNumber: form.idDocumentNumber.trim() || null,
         address: form.address.trim(),
         creditLimit: Number.parseFloat(form.creditLimit) || 5000,
         chronicNotes: form.chronicNotes.trim(),
       });
       setShowNewModal(false);
-      setForm({ name: '', phone: '', address: '', creditLimit: '5000', chronicNotes: '' });
+      setForm({
+        name: '',
+        phoneCountryCode: '+977',
+        phone: '',
+        idDocumentType: 'NONE',
+        idDocumentNumber: '',
+        address: '',
+        creditLimit: '5000',
+        chronicNotes: '',
+      });
+      setKhataFilter('ALL');
       setSelectedId(created.id);
       setFeedback({ kind: 'success', text: `Registered customer ${created.name}.` });
       await loadCustomers();
@@ -532,34 +667,86 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
             {loading && customers.length === 0 ? (
               <div className="p-6 text-center text-[#64748B]">Loading customers...</div>
             ) : customers.length === 0 ? (
-              <div className="p-6 text-center text-[#64748B]">No registered customers found.</div>
+              <div className="p-6 text-center text-[#64748B]">
+                {khataFilter === 'DELETED'
+                  ? 'Deleted Vault is empty (no customers pending 90-day auto-purge).'
+                  : 'No registered customers found.'}
+              </div>
             ) : (
               customers.map((c) => {
                 const selected = selectedId === c.id;
                 const bal = c.creditBalance;
                 return (
-                  <button
+                  <div
                     key={c.id}
-                    type="button"
                     onClick={() => setSelectedId(c.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedId(c.id);
+                      }
+                    }}
                     className={`w-full text-left p-3 flex items-start justify-between gap-2 cursor-pointer transition-colors ${
                       selected ? 'bg-[#F0FDFA]' : 'hover:bg-[#F8FAFC]'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[#0F172A] truncate">{c.name}</div>
-                      <div className="font-mono-num text-[11px] text-[#64748B]">
-                        {c.phone || 'No phone'}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[#0F172A] truncate">{c.name}</span>
+                        {c.deletedAt && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[9px] font-bold uppercase">
+                            Deleted
+                          </span>
+                        )}
                       </div>
+                      <div className="font-mono-num text-[11px] text-[#64748B]">
+                        {formatCustomerPhone(c)}
+                      </div>
+                      {c.idDocumentType && c.idDocumentNumber && (
+                        <div className="inline-flex items-center gap-1 text-[10px] text-[#0F766E] mt-0.5">
+                          <ShieldCheck className="w-2.5 h-2.5" />
+                          <span>{formatDocTypeLabel(c.idDocumentType)}</span>
+                        </div>
+                      )}
                       {c.chronicNotes && (
                         <div className="text-[10px] text-[#0F766E] truncate mt-0.5 max-w-[230px]">
                           {c.chronicNotes}
                         </div>
                       )}
                       {c.deletedAt && (
-                        <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[10px] font-semibold">
-                          <Clock className="w-2.5 h-2.5" />
-                          <span>{c.daysUntilPurge ?? 90}d until auto-purge</span>
+                        <div className="mt-1.5 space-y-1">
+                          <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[10px] font-semibold">
+                            <Clock className="w-2.5 h-2.5" />
+                            <span>Expires in {c.daysUntilPurge ?? 90} days</span>
+                          </div>
+                          <div className="text-[10px] text-[#64748B]">
+                            Archived {formatDualDate(c.deletedAt, storeSettings.calendarMode).primary}
+                          </div>
+                          <div className="flex items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void openHistoryModal(c);
+                              }}
+                              className="px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[10px] font-medium text-[#334155] cursor-pointer"
+                            >
+                              View Audit History
+                            </button>
+                            <button
+                              type="button"
+                              disabled={restoringId === c.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleRestoreCustomer(c);
+                              }}
+                              className="px-2 py-0.5 rounded bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-[10px] font-semibold cursor-pointer"
+                            >
+                              {restoringId === c.id ? 'Restoring...' : 'Restore'}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -579,7 +766,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                         Lim {formatMoney(c.creditLimit, currency)}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -719,7 +906,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                         </span>
                       </div>
                       <div className="font-mono-num text-[11px] text-[#475569] mt-1">
-                        {selectedDeleted.phone || 'No Phone'} · {selectedDeleted.address || 'No Address'}
+                        {formatCustomerPhone(selectedDeleted)} · {selectedDeleted.address || 'No Address'}
                       </div>
                       <div className="text-xs text-[#475569] mt-2 space-y-1">
                         <div>
@@ -780,12 +967,20 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
               <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <UserCheck className="w-4 h-4 text-[#0F766E]" />
                       <h2 className="text-base font-bold text-[#0F172A]">{ledger.customer.name}</h2>
+                      {ledger.customer.idDocumentType && ledger.customer.idDocumentNumber && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ECFDF5] border border-[#A7F3D0] text-[10px] font-semibold text-[#047857]">
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>
+                            {formatDocTypeLabel(ledger.customer.idDocumentType)} · {ledger.customer.idDocumentNumber}
+                          </span>
+                        </span>
+                      )}
                     </div>
                     <div className="font-mono-num text-[11px] text-[#475569] mt-0.5">
-                      {ledger.customer.phone || 'No Phone'} · {ledger.customer.address || 'No Address'}
+                      {formatCustomerPhone(ledger.customer)} · {ledger.customer.address || 'No Address'}
                     </div>
                     {ledger.customer.chronicNotes && (
                       <div className="mt-1.5 inline-block px-2 py-1 rounded bg-[#F0FDFA] border border-[#99F6E4] text-[11px] text-[#0F766E] font-medium">
@@ -794,19 +989,33 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="text-right mr-1">
-                      <div className="text-[10px] uppercase text-[#64748B] font-semibold">
-                        Khata Balance
-                      </div>
-                      <div
-                        className={`font-mono-num text-xl font-bold ${
-                          ledger.customer.creditBalance > 0 ? 'text-[#B91C1C]' : 'text-[#047857]'
-                        }`}
-                      >
-                        {formatMoney(ledger.customer.creditBalance, currency)}
-                      </div>
-                    </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(() => {
+                      const waUrl = buildDirectWhatsappUrl(
+                        ledger.customer,
+                        storeSettings.storeName,
+                        currency,
+                        refillAlerts
+                      );
+                      return (
+                        <button
+                          type="button"
+                          disabled={!waUrl}
+                          title={
+                            waUrl
+                              ? 'Open WhatsApp directly with pre-filled Khata / Refill / Greeting message'
+                              : 'Add a customer phone number to enable WhatsApp'
+                          }
+                          onClick={() => {
+                            if (waUrl) window.open(waUrl, '_blank', 'noopener,noreferrer');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>WhatsApp</span>
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => openEditModal(ledger.customer)}
@@ -825,17 +1034,23 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     </button>
                     <button
                       type="button"
+                      disabled={ledger.customer.creditBalance > 0}
+                      title={
+                        ledger.customer.creditBalance > 0
+                          ? `Cannot delete customer while ${formatMoney(ledger.customer.creditBalance, currency)} Khata balance is pending recovery`
+                          : 'Archive customer to 90-day Deleted Vault'
+                      }
                       onClick={() => openDeleteModal(ledger.customer)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-medium text-[#B91C1C] cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-medium text-[#B91C1C] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Delete</span>
                     </button>
-                    {ledger.invoices.length > 0 && (
+                    {(ledger.totalInvoiceCount ?? ledger.invoices.length) > 0 && (
                       <button
                         type="button"
                         onClick={() => onTriggerPosRefill(ledger.customer.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         <span>Refill Rx</span>
@@ -843,6 +1058,61 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Credit Used / Credit Limit / Available Credit Utilization Bar */}
+                {(() => {
+                  const used = Math.max(0, ledger.customer.creditBalance);
+                  const limit = Math.max(0, ledger.customer.creditLimit);
+                  const available = Math.max(0, round2(limit - used));
+                  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+                  const barColor =
+                    pct >= 80 ? 'bg-[#B91C1C]' : pct >= 50 ? 'bg-[#D97706]' : 'bg-[#0F766E]';
+                  return (
+                    <div className="p-3 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] space-y-2">
+                      <div className="grid grid-cols-3 gap-3 font-mono-num">
+                        <div>
+                          <div className="font-sans text-[10px] uppercase tracking-wider text-[#64748B] font-semibold">
+                            Credit Used (Due)
+                          </div>
+                          <div
+                            className={`text-base font-bold ${
+                              used > 0 ? 'text-[#B91C1C]' : 'text-[#047857]'
+                            }`}
+                          >
+                            {formatMoney(used, currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[10px] uppercase tracking-wider text-[#64748B] font-semibold">
+                            Credit Limit
+                          </div>
+                          <div className="text-base font-bold text-[#0F172A]">
+                            {formatMoney(limit, currency)}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="font-sans text-[10px] uppercase tracking-wider text-[#64748B] font-semibold">
+                            Available Credit
+                          </div>
+                          <div className="text-base font-bold text-[#0F766E]">
+                            {formatMoney(available, currency)}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 h-2 rounded-full bg-[#E2E8F0] overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${barColor}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="font-mono-num text-[10px] font-semibold text-[#475569]">
+                          {pct}% used
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Record Credit Repayment */}
                 <form
@@ -911,62 +1181,114 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
               {/* Invoices & Repayments Grid */}
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                 <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-                  <div className="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] font-semibold text-[#334155]">
-                    Past Invoices ({ledger.invoices.length})
+                  <div className="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#334155]">
+                      Past Invoices ({ledger.totalInvoiceCount ?? ledger.invoices.length})
+                    </span>
+                    {(ledger.totalInvoiceCount ?? ledger.invoices.length) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => openAllInvoicesModal(ledger.customer)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                      >
+                        <FileText className="w-3 h-3" />
+                        <span>
+                          See All Invoices ({ledger.totalInvoiceCount ?? ledger.invoices.length})
+                        </span>
+                      </button>
+                    )}
                   </div>
-                  <div className="divide-y divide-[#E2E8F0] max-h-[320px] overflow-y-auto">
+                  <div className="divide-y divide-[#E2E8F0] max-h-[260px] overflow-y-auto">
                     {ledger.invoices.length === 0 ? (
                       <div className="p-5 text-center text-[#64748B]">No finalized invoices linked.</div>
                     ) : (
-                      ledger.invoices.map((inv) => (
-                        <div key={inv.id} className="p-3 flex items-center justify-between gap-2">
-                          <div>
-                            <div className="font-mono-num font-semibold text-[#0F172A]">
-                              {inv.invoiceNumber}
+                      ledger.invoices.map((inv) => {
+                        const creditAmt = round2(
+                          inv.payments
+                            .filter((p) => p.paymentMode === 'CREDIT_ACCOUNT')
+                            .reduce((s, p) => s + p.amount, 0)
+                        );
+                        const paidAmt = round2(Math.max(0, inv.grandTotal - creditAmt));
+                        return (
+                          <div key={inv.id} className="p-3 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono-num font-semibold text-[#0F172A]">
+                                  {inv.invoiceNumber}
+                                </span>
+                                {creditAmt === 0 ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] text-[#047857] text-[9px] font-bold">
+                                    PAID
+                                  </span>
+                                ) : paidAmt > 0 ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#FFFBEB] text-[#B45309] text-[9px] font-bold">
+                                    PARTIAL · DUE {formatMoney(creditAmt, currency)}
+                                  </span>
+                                ) : (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] text-[9px] font-bold">
+                                    KHATA · DUE {formatMoney(creditAmt, currency)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[#64748B] truncate max-w-[260px]">
+                                {inv.items.map((i) => i.itemBrandName).join(', ')}
+                              </div>
                             </div>
-                            <div className="text-[11px] text-[#64748B]">
-                              {inv.items.map((i) => i.itemBrandName).join(', ')}
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono-num font-semibold">
+                                {formatMoney(inv.grandTotal, currency)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewBill(inv)}
+                                className="p-1.5 rounded border border-[#CBD5E1] hover:bg-[#F8FAFC] cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5 text-[#0F766E]" />
+                              </button>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono-num font-semibold">
-                              {formatMoney(inv.grandTotal, currency)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setPreviewBill(inv)}
-                              className="p-1.5 rounded border border-[#CBD5E1] hover:bg-[#F8FAFC] cursor-pointer"
-                            >
-                              <Printer className="w-3.5 h-3.5 text-[#0F766E]" />
-                            </button>
-                          </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>
 
                 <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
                   <div className="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] font-semibold text-[#334155]">
-                    Repayments & Credit Notes ({ledger.repayments.length + ledger.returns.length})
+                    Khata Ledger & Credit Notes ({ledger.repayments.length + ledger.returns.length})
                   </div>
-                  <div className="divide-y divide-[#E2E8F0] max-h-[320px] overflow-y-auto">
-                    {ledger.repayments.map((rp) => (
-                      <div key={`rp-${rp.id}`} className="p-3 flex items-center justify-between">
-                        <div>
-                          <div className="font-semibold text-[#047857]">
-                            Repayment · {rp.paymentMode}
+                  <div className="divide-y divide-[#E2E8F0] max-h-[260px] overflow-y-auto">
+                    {ledger.repayments.map((rp) => {
+                      const isDebit =
+                        rp.transactionType === 'KHATA_DEBIT' || rp.paymentMode === 'KHATA_DEBIT';
+                      return (
+                        <div key={`rp-${rp.id}`} className="p-3 flex items-center justify-between gap-2">
+                          <div>
+                            <div
+                              className={`font-semibold ${
+                                isDebit ? 'text-[#B91C1C]' : 'text-[#047857]'
+                              }`}
+                            >
+                              {isDebit
+                                ? `Khata Debit · ${rp.referenceNo || 'POS Credit'}`
+                                : `Repayment · ${rp.paymentMode}`}
+                            </div>
+                            <div className="font-mono-num text-[10px] text-[#64748B]">
+                              {formatDualDate(rp.createdAt, storeSettings.calendarMode).primary} ·{' '}
+                              {rp.terminalDisplayName}
+                            </div>
                           </div>
-                          <div className="font-mono-num text-[10px] text-[#64748B]">
-                            {formatDualDate(rp.createdAt, storeSettings.calendarMode).primary} ·{' '}
-                            {rp.terminalDisplayName}
-                          </div>
+                          <span
+                            className={`font-mono-num font-semibold ${
+                              isDebit ? 'text-[#B91C1C]' : 'text-[#047857]'
+                            }`}
+                          >
+                            {isDebit ? '+' : '-'}
+                            {formatMoney(rp.amount, currency)}
+                          </span>
                         </div>
-                        <span className="font-mono-num font-semibold text-[#047857]">
-                          -{formatMoney(rp.amount, currency)}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                     {ledger.returns.map((ret) => (
                       <div key={`ret-${ret.id}`} className="p-3 flex items-center justify-between">
                         <div>
@@ -1017,18 +1339,32 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Phone</label>
+              <div className="grid grid-cols-12 gap-2">
+                <div className="col-span-5">
+                  <label className="block font-medium text-[#334155] mb-1">Country Code</label>
+                  <select
+                    value={form.phoneCountryCode}
+                    onChange={(e) => setForm({ ...form, phoneCountryCode: e.target.value })}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    <option value="+977">+977 🇳🇵 Nepal</option>
+                    <option value="+91">+91 🇮🇳 India</option>
+                  </select>
+                </div>
+                <div className="col-span-7">
+                  <label className="block font-medium text-[#334155] mb-1">Mobile / Phone</label>
                   <input
-                    type="text"
+                    type="tel"
                     value={form.phone}
                     onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    placeholder="9827653498"
                     className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
                   />
                 </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-medium text-[#334155] mb-1">Credit Limit</label>
+                  <label className="block font-medium text-[#334155] mb-1">Credit Limit ({currency})</label>
                   <input
                     type="number"
                     min={0}
@@ -1038,15 +1374,43 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
                   />
                 </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Address</label>
+                  <input
+                    type="text"
+                    value={form.address}
+                    onChange={(e) => setForm({ ...form, address: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Address</label>
-                <input
-                  type="text"
-                  value={form.address}
-                  onChange={(e) => setForm({ ...form, address: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">ID Document Type (KYC)</label>
+                  <select
+                    value={form.idDocumentType}
+                    onChange={(e) => setForm({ ...form, idDocumentType: e.target.value })}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    <option value="NONE">None</option>
+                    <option value="CITIZENSHIP">Citizenship</option>
+                    <option value="NATIONAL_ID_CARD">National Identity Card (NID)</option>
+                    <option value="VOTER_ID">Voter ID</option>
+                    <option value="DRIVING_LICENSE">Driving License</option>
+                    <option value="PASSPORT">Passport</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">ID Document Number</label>
+                  <input
+                    type="text"
+                    disabled={form.idDocumentType === 'NONE'}
+                    value={form.idDocumentNumber}
+                    onChange={(e) => setForm({ ...form, idDocumentNumber: e.target.value })}
+                    placeholder={form.idDocumentType === 'NONE' ? 'Select ID type first' : 'e.g. 05-01-74-01234'}
+                    className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded disabled:bg-[#F8FAFC]"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block font-medium text-[#334155] mb-1">
@@ -1114,18 +1478,31 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Phone</label>
+              <div className="grid grid-cols-12 gap-2">
+                <div className="col-span-5">
+                  <label className="block font-medium text-[#334155] mb-1">Country Code</label>
+                  <select
+                    value={editForm.phoneCountryCode}
+                    onChange={(e) => setEditForm({ ...editForm, phoneCountryCode: e.target.value })}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    <option value="+977">+977 🇳🇵 Nepal</option>
+                    <option value="+91">+91 🇮🇳 India</option>
+                  </select>
+                </div>
+                <div className="col-span-7">
+                  <label className="block font-medium text-[#334155] mb-1">Mobile / Phone</label>
                   <input
-                    type="text"
+                    type="tel"
                     value={editForm.phone}
                     onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
                     className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
                   />
                 </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-medium text-[#334155] mb-1">Credit Limit</label>
+                  <label className="block font-medium text-[#334155] mb-1">Credit Limit ({currency})</label>
                   <input
                     type="number"
                     min={0}
@@ -1135,15 +1512,43 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
                   />
                 </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">Address</label>
+                  <input
+                    type="text"
+                    value={editForm.address}
+                    onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block font-medium text-[#334155] mb-1">Address</label>
-                <input
-                  type="text"
-                  value={editForm.address}
-                  onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">ID Document Type (KYC)</label>
+                  <select
+                    value={editForm.idDocumentType}
+                    onChange={(e) => setEditForm({ ...editForm, idDocumentType: e.target.value })}
+                    className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    <option value="NONE">None</option>
+                    <option value="CITIZENSHIP">Citizenship</option>
+                    <option value="NATIONAL_ID_CARD">National Identity Card (NID)</option>
+                    <option value="VOTER_ID">Voter ID</option>
+                    <option value="DRIVING_LICENSE">Driving License</option>
+                    <option value="PASSPORT">Passport</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#334155] mb-1">ID Document Number</label>
+                  <input
+                    type="text"
+                    disabled={editForm.idDocumentType === 'NONE'}
+                    value={editForm.idDocumentNumber}
+                    onChange={(e) => setEditForm({ ...editForm, idDocumentNumber: e.target.value })}
+                    placeholder={editForm.idDocumentType === 'NONE' ? 'Select ID type' : 'Document ID #'}
+                    className="w-full px-3 py-1.5 font-mono-num border border-[#CBD5E1] rounded disabled:bg-[#F8FAFC]"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block font-medium text-[#334155] mb-1">
@@ -1266,14 +1671,14 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
         </div>
       )}
 
-      {/* 90-Day Soft Delete Customer Modal */}
+      {/* Password-Gated 90-Day Soft Delete Customer Modal */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 bg-[#0F172A]/40 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-md overflow-hidden shadow-lg">
             <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#FEF2F2] flex items-center justify-between">
               <div className="flex items-center gap-2 text-[#B91C1C]">
-                <AlertTriangle className="w-4 h-4" />
-                <h3 className="text-sm font-semibold">Move Customer to 90-Day Deleted Vault</h3>
+                <Lock className="w-4 h-4" />
+                <h3 className="text-sm font-semibold">Confirm Password to Archive Customer</h3>
               </div>
               <button
                 type="button"
@@ -1285,38 +1690,38 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
             </div>
             <form onSubmit={handleConfirmDelete} className="p-4 space-y-3 text-xs">
               <p className="text-[#334155]">
-                Soft-deleting <strong>{deleteTarget.name}</strong> hides them from active billing and
-                retains full revision & invoice audit history for <strong>90 days</strong> before automatic
-                permanent cleanup.
+                Moving <strong>{deleteTarget.name}</strong> ({formatCustomerPhone(deleteTarget)}) to the{' '}
+                <strong>90-Day Deleted Vault</strong> hides them from active billing while keeping full
+                invoice & Khata revision history intact for 90 days before automatic purge.
               </p>
 
-              {deleteTarget.creditBalance > 0 && (
-                <div className="p-2.5 rounded border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] space-y-2">
-                  <div className="font-semibold">
-                    Open Khata Balance: {formatMoney(deleteTarget.creditBalance, currency)}
-                  </div>
-                  <label className="flex items-start gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={deleteAdminOverride}
-                      onChange={(e) => setDeleteAdminOverride(e.target.checked)}
-                      className="mt-0.5 rounded border-[#CBD5E1]"
-                    />
-                    <span>
-                      Admin Override: confirm archiving despite unsettled Khata receivable balance
-                      (written reason required).
-                    </span>
-                  </label>
+              {deleteModalError && (
+                <div className="p-2.5 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] font-medium">
+                  {deleteModalError}
                 </div>
               )}
 
               <div>
                 <label className="block font-medium text-[#334155] mb-1">
-                  Deletion Reason {deleteTarget.creditBalance > 0 ? '*' : '(Optional)'}
+                  Your Current Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  placeholder="Enter operator password to verify deletion"
+                  className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded focus:outline-none focus:border-[#B91C1C]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-[#334155] mb-1">
+                  Deletion Reason (Optional)
                 </label>
                 <input
                   type="text"
-                  required={deleteTarget.creditBalance > 0}
                   value={deleteReason}
                   onChange={(e) => setDeleteReason(e.target.value)}
                   placeholder="e.g. Duplicate record / Patient requested archival"
@@ -1334,16 +1739,138 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={
-                    deletingCustomer ||
-                    (deleteTarget.creditBalance > 0 && (!deleteAdminOverride || !deleteReason.trim()))
-                  }
+                  disabled={deletingCustomer || !deletePassword.trim()}
                   className="px-4 py-1.5 bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white rounded font-semibold cursor-pointer"
                 >
-                  {deletingCustomer ? 'Archiving...' : 'Archive to 90-Day Vault'}
+                  {deletingCustomer ? 'Verifying & Archiving...' : 'Verify Password & Delete'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Lazy-Loaded Searchable "See All Invoices" Modal */}
+      {allInvoicesCustomer && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-3xl overflow-hidden shadow-lg max-h-[88vh] flex flex-col">
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F172A]">
+                  Complete Invoice History · {allInvoicesCustomer.name}
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  {allInvoicesTotal} finalized bills · Paginated lazy lookup
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAllInvoicesCustomer(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4 text-[#64748B]" />
+              </button>
+            </div>
+
+            <div className="p-3 border-b border-[#E2E8F0] bg-white">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-2.5" />
+                <input
+                  type="text"
+                  value={allInvoicesQuery}
+                  onChange={(e) => {
+                    const nextQ = e.target.value;
+                    setAllInvoicesQuery(nextQ);
+                    void fetchPagedCustomerInvoices(allInvoicesCustomer.id, 0, nextQ, false);
+                  }}
+                  placeholder="Search by invoice # or medicine name..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-[#CBD5E1] rounded focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-y-auto divide-y divide-[#E2E8F0] text-xs flex-1">
+              {allInvoicesRows.length === 0 && !loadingAllInvoices ? (
+                <div className="p-8 text-center text-[#64748B]">No invoices match your search.</div>
+              ) : (
+                allInvoicesRows.map((inv) => (
+                  <div key={inv.invoiceId} className="p-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[#F8FAFC]">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono-num font-bold text-[#0F172A]">
+                          {inv.invoiceNumber}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            inv.paymentStatus === 'PAID'
+                              ? 'bg-[#ECFDF5] text-[#047857]'
+                              : inv.paymentStatus === 'PARTIAL_DUE'
+                                ? 'bg-[#FFFBEB] text-[#B45309]'
+                                : 'bg-[#FEF2F2] text-[#B91C1C]'
+                          }`}
+                        >
+                          {inv.paymentStatus === 'PAID'
+                            ? 'Paid'
+                            : inv.paymentStatus === 'PARTIAL_DUE'
+                              ? `Partial Due (${formatMoney(inv.balanceDue, currency)})`
+                              : `Khata Credit (${formatMoney(inv.balanceDue, currency)})`}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#475569] truncate mt-0.5">
+                        {inv.itemSummary}
+                      </div>
+                      <div className="text-[10px] text-[#64748B] mt-0.5">
+                        {inv.billedAt
+                          ? formatDualDate(inv.billedAt, storeSettings.calendarMode).primary
+                          : '—'}{' '}
+                        · {inv.terminalDisplayName}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0 font-mono-num">
+                      <div className="text-right">
+                        <div className="font-bold text-[#0F172A]">
+                          {formatMoney(inv.grandTotal, currency)}
+                        </div>
+                        <div className="text-[10px] text-[#64748B]">
+                          Paid {formatMoney(inv.amountPaid, currency)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenInvoiceReceipt(inv.invoiceId)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium text-[#334155] cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-[#0F766E]" />
+                        <span>Reprint</span>
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+              {loadingAllInvoices && (
+                <div className="p-4 text-center text-[#64748B]">Loading invoices...</div>
+              )}
+            </div>
+
+            {allInvoicesHasNext && (
+              <div className="px-4 py-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingAllInvoices}
+                  onClick={() =>
+                    void fetchPagedCustomerInvoices(
+                      allInvoicesCustomer.id,
+                      allInvoicesPage + 1,
+                      allInvoicesQuery,
+                      true
+                    )
+                  }
+                  className="px-4 py-1.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-semibold text-[#0F766E] cursor-pointer"
+                >
+                  Load More Invoices
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -34,6 +34,9 @@ public class CustomerCreditPayment {
     @Column(name = "payment_mode", nullable = false, length = 30)
     private String paymentMode = "CASH";
 
+    @Column(name = "transaction_type", nullable = false, length = 30)
+    private String transactionType = "REPAYMENT";
+
     @Column(name = "reference_no", nullable = false, length = 80)
     private String referenceNo = "";
 
@@ -66,6 +69,8 @@ public class CustomerCreditPayment {
     public void setAmount(BigDecimal amount) { this.amount = amount; }
     public String getPaymentMode() { return paymentMode; }
     public void setPaymentMode(String paymentMode) { this.paymentMode = paymentMode; }
+    public String getTransactionType() { return transactionType; }
+    public void setTransactionType(String transactionType) { this.transactionType = transactionType; }
     public String getReferenceNo() { return referenceNo; }
     public void setReferenceNo(String referenceNo) { this.referenceNo = referenceNo; }
     public String getNotes() { return notes; }

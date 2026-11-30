@@ -19,6 +19,7 @@ public interface CustomerCreditPaymentRepository extends JpaRepository<CustomerC
             FROM CustomerCreditPayment p
             WHERE p.tenantId = :tenantId
               AND p.paymentMode = 'CASH'
+              AND COALESCE(p.transactionType, 'REPAYMENT') = 'REPAYMENT'
               AND (p.terminalId = :terminalId OR LOWER(p.terminalCode) = LOWER(:terminalCode))
               AND p.createdAt >= :start
               AND p.createdAt <= :end

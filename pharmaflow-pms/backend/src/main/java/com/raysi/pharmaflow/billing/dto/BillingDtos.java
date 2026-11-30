@@ -228,12 +228,43 @@ public final class BillingDtos {
             Instant updatedAt
     ) {}
 
+    public record CustomerInvoiceSummaryDto(
+            Long invoiceId,
+            @Nullable String invoiceNumber,
+            @Nullable Instant billedAt,
+            String itemSummary,
+            BigDecimal grandTotal,
+            BigDecimal amountPaid,
+            BigDecimal balanceDue,
+            String paymentStatus,
+            String terminalDisplayName
+    ) {}
+
+    public record CustomerInvoicePageDto(
+            List<CustomerInvoiceSummaryDto> content,
+            int page,
+            int size,
+            long totalElements,
+            int totalPages,
+            boolean hasNext
+    ) {}
+
     public record CustomerLedgerDto(
             CustomerDtos.CustomerDto customer,
             List<SalesBillDto> invoices,
             List<CustomerDtos.CustomerCreditPaymentDto> repayments,
-            List<SalesReturnDtos.SalesReturnDto> returns
-    ) {}
+            List<SalesReturnDtos.SalesReturnDto> returns,
+            long totalInvoiceCount
+    ) {
+        public CustomerLedgerDto(
+                CustomerDtos.CustomerDto customer,
+                List<SalesBillDto> invoices,
+                List<CustomerDtos.CustomerCreditPaymentDto> repayments,
+                List<SalesReturnDtos.SalesReturnDto> returns
+        ) {
+            this(customer, invoices, repayments, returns, invoices.size());
+        }
+    }
 
     public record LastRxLineDto(
             Long itemId,

@@ -32,7 +32,10 @@ public final class CustomerDtos {
             @Nullable Instant purgeAfter,
             @Nullable String deletedByUsername,
             @Nullable String deletionReason,
-            @Nullable Long daysUntilPurge
+            @Nullable Long daysUntilPurge,
+            String phoneCountryCode,
+            @Nullable String idDocumentType,
+            @Nullable String idDocumentNumber
     ) {
         public CustomerDto(
                 Long id,
@@ -49,7 +52,8 @@ public final class CustomerDtos {
         ) {
             this(
                     id, name, phone, address, creditBalance, creditLimit, chronicNotes, active,
-                    createdAt, updatedAt, lastTransactionAt, null, null, null, null, null
+                    createdAt, updatedAt, lastTransactionAt, null, null, null, null, null,
+                    "+977", null, null
             );
         }
     }
@@ -59,13 +63,31 @@ public final class CustomerDtos {
             @Nullable @Size(max = 40) String phone,
             @Nullable @Size(max = 300) String address,
             @Nullable @DecimalMin("0.00") BigDecimal creditLimit,
-            @Nullable @Size(max = 1000) String chronicNotes
-    ) {}
+            @Nullable @Size(max = 1000) String chronicNotes,
+            @Nullable @Size(max = 10) String phoneCountryCode,
+            @Nullable @Size(max = 40) String idDocumentType,
+            @Nullable @Size(max = 80) String idDocumentNumber
+    ) {
+        public UpsertCustomerRequest(
+                String name,
+                @Nullable String phone,
+                @Nullable String address,
+                @Nullable BigDecimal creditLimit,
+                @Nullable String chronicNotes
+        ) {
+            this(name, phone, address, creditLimit, chronicNotes, "+977", null, null);
+        }
+    }
 
     public record DeleteCustomerRequest(
             @Nullable @Size(max = 300) String reason,
-            boolean adminOverride
-    ) {}
+            boolean adminOverride,
+            @Nullable @Size(max = 160) String currentPassword
+    ) {
+        public DeleteCustomerRequest(@Nullable String reason, boolean adminOverride) {
+            this(reason, adminOverride, null);
+        }
+    }
 
     public record CustomerFieldDiffDto(
             String field,
@@ -106,8 +128,27 @@ public final class CustomerDtos {
             @Nullable Long terminalId,
             String terminalCode,
             String terminalDisplayName,
-            Instant createdAt
-    ) {}
+            Instant createdAt,
+            String transactionType
+    ) {
+        public CustomerCreditPaymentDto(
+                Long id,
+                Long customerId,
+                String customerName,
+                BigDecimal amount,
+                String paymentMode,
+                String referenceNo,
+                String notes,
+                String receivedBy,
+                @Nullable Long terminalId,
+                String terminalCode,
+                String terminalDisplayName,
+                Instant createdAt
+        ) {
+            this(id, customerId, customerName, amount, paymentMode, referenceNo, notes,
+                    receivedBy, terminalId, terminalCode, terminalDisplayName, createdAt, "REPAYMENT");
+        }
+    }
 
     public record RefillAlertDto(
             Long billItemId,

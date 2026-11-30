@@ -137,19 +137,63 @@ class EnterpriseUpgradesV2IntegrationTest {
                                 """.formatted(customerId, phone, itemId)))
                 .andExpect(status().isCreated());
 
-        // 4. Attempting soft delete without adminOverride & reason must fail cleanly
+        // 4. Deleting ANY customer with open credit (> 0) must be strictly blocked even with adminOverride=true
         mockMvc.perform(delete("/api/v1/customers/" + customerId)
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"reason\":\"\",\"adminOverride\":false}"))
-                .andExpect(status().is4xxClientError())
+                        .content("{\"reason\":\"\",\"adminOverride\":false,\"currentPassword\":\"admin123\"}"))
+                .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CUSTOMER_HAS_OPEN_CREDIT"));
 
-        // 5. Soft delete with Admin override & reason moves customer into 90-day vault
         mockMvc.perform(delete("/api/v1/customers/" + customerId)
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"reason\":\"Duplicate patient chart merged\",\"adminOverride\":true}"))
+                        .content("{\"reason\":\"Attempting override delete with pending due\",\"adminOverride\":true,\"currentPassword\":\"admin123\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CUSTOMER_HAS_OPEN_CREDIT"));
+
+        // Verify ledger recorded KHATA_DEBIT and settle full $100.00 Khata balance
+        mockMvc.perform(get("/api/v1/customers/" + customerId + "/ledger")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.customer.creditBalance").value(100.0))
+                .andExpect(jsonPath("$.repayments[0].transactionType").value("KHATA_DEBIT"));
+
+        mockMvc.perform(post("/api/v1/customers/" + customerId + "/repayments")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "amount": 100.00,
+                                  "paymentMode": "CASH",
+                                  "referenceNo": "SETTLE-1",
+                                  "note": "Settled before archiving"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.transactionType").value("REPAYMENT"))
+                .andExpect(jsonPath("$.amount").value(100.0));
+
+        // 5a. Deleting with missing or wrong currentPassword fails 401 INVALID_PASSWORD
+        mockMvc.perform(delete("/api/v1/customers/" + customerId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"No password supplied\",\"adminOverride\":false}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("INVALID_PASSWORD"));
+
+        mockMvc.perform(delete("/api/v1/customers/" + customerId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Wrong password\",\"adminOverride\":false,\"currentPassword\":\"wrongpass\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("INVALID_PASSWORD"));
+
+        // 5b. Soft delete with valid currentPassword moves 0-balance customer into 90-day vault
+        mockMvc.perform(delete("/api/v1/customers/" + customerId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Duplicate patient chart merged\",\"adminOverride\":false,\"currentPassword\":\"admin123\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deletedAt").isNotEmpty())
                 .andExpect(jsonPath("$.daysUntilPurge").isNumber());
@@ -191,7 +235,7 @@ class EnterpriseUpgradesV2IntegrationTest {
         mockMvc.perform(delete("/api/v1/customers/" + dispId)
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"reason\":\"Purge test\",\"adminOverride\":false}"))
+                        .content("{\"reason\":\"Purge test\",\"adminOverride\":false,\"currentPassword\":\"admin123\"}"))
                 .andExpect(status().isOk());
 
         jdbcTemplate.update(
@@ -575,6 +619,205 @@ class EnterpriseUpgradesV2IntegrationTest {
                                 "admin123"
                         )))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void khataAutoDebitPartialPaymentWalkInGuardrailAndCreditLimit() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String sfx = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String phone = "98765" + String.format("%05d", Math.abs(sfx.hashCode()) % 100000);
+
+        long itemId = createTestMedicine(
+                adminToken,
+                "KA-" + sfx,
+                "KhataAutoMed " + sfx,
+                false,
+                "[{\"saltName\":\"Glimepiride\",\"strength\":\"2mg\"}]",
+                null
+        );
+        long supplierId = createSupplier(adminToken, "Khata Auto Sup " + sfx);
+        recordPurchase(adminToken, supplierId, "KA-INV-" + sfx, itemId, "KAB-" + sfx,
+                LocalDate.now().plusMonths(12), 10, new BigDecimal("60.00"), new BigDecimal("100.00"));
+
+        // 1. Walk-in customer strictly rejected on partial payment or CREDIT_ACCOUNT
+        mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": null,
+                                  "customerName": "Walk-in Customer",
+                                  "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                  "payments": [{"paymentMode": "CASH", "amount": 50.00}]
+                                }
+                                """.formatted(itemId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("WALKIN_CREDIT_NOT_ALLOWED"));
+
+        mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": null,
+                                  "customerName": "Walk-in Customer",
+                                  "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                  "payments": [{"paymentMode": "CREDIT_ACCOUNT", "amount": 100.00}]
+                                }
+                                """.formatted(itemId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("WALKIN_CREDIT_NOT_ALLOWED"));
+
+        // 2. Register KYC customer with +91 country code, NATIONAL_ID_CARD doc, and Credit Limit 150.00
+        MvcResult custRes = mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Sita Devi %s",
+                                  "phone": "%s",
+                                  "phoneCountryCode": "+91",
+                                  "idDocumentType": "NATIONAL_ID_CARD",
+                                  "idDocumentNumber": "ABCDE1234F",
+                                  "creditLimit": 150.00
+                                }
+                                """.formatted(sfx, phone)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.phoneCountryCode").value("+91"))
+                .andExpect(jsonPath("$.idDocumentType").value("NATIONAL_ID_CARD"))
+                .andExpect(jsonPath("$.idDocumentNumber").value("ABCDE1234F"))
+                .andReturn();
+        long customerId = objectMapper.readTree(custRes.getResponse().getContentAsString()).get("id").asLong();
+
+        // 3. Registered customer pays $40 cash on $100 bill -> $60 remainder auto-debits Khata & appends CREDIT_ACCOUNT split
+        mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": %d,
+                                  "customerName": "Sita Devi %s",
+                                  "customerPhone": "%s",
+                                  "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                  "payments": [{"paymentMode": "CASH", "amount": 40.00}]
+                                }
+                                """.formatted(customerId, sfx, phone, itemId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.grandTotal").value(100.0))
+                .andExpect(jsonPath("$.paidAmount").value(40.0))
+                .andExpect(jsonPath("$.payments[1].paymentMode").value("CREDIT_ACCOUNT"))
+                .andExpect(jsonPath("$.payments[1].amount").value(60.0));
+
+        mockMvc.perform(get("/api/v1/customers/" + customerId + "/ledger")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.customer.creditBalance").value(60.0))
+                .andExpect(jsonPath("$.repayments[0].transactionType").value("KHATA_DEBIT"))
+                .andExpect(jsonPath("$.repayments[0].amount").value(60.0));
+
+        // 4. Attempting another $100 unpaid credit bill ($60 + $100 = $160 > $150 limit) must reject 409 CREDIT_LIMIT_EXCEEDED
+        mockMvc.perform(post("/api/v1/bills/finalize")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "customerId": %d,
+                                  "customerName": "Sita Devi %s",
+                                  "customerPhone": "%s",
+                                  "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                  "payments": [{"paymentMode": "CREDIT_ACCOUNT", "amount": 100.00}]
+                                }
+                                """.formatted(customerId, sfx, phone, itemId)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CREDIT_LIMIT_EXCEEDED"));
+    }
+
+    @Test
+    void customerPaginatedInvoicesLimitFiveAndSearch() throws Exception {
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+        String sfx = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String phone = "98123" + String.format("%05d", Math.abs(sfx.hashCode()) % 100000);
+
+        long itemId = createTestMedicine(
+                adminToken,
+                "PAG-" + sfx,
+                "PagedMed " + sfx,
+                false,
+                "[{\"saltName\":\"Atorvastatin\",\"strength\":\"10mg\"}]",
+                null
+        );
+        long supplierId = createSupplier(adminToken, "Paginated Sup " + sfx);
+        recordPurchase(adminToken, supplierId, "PG-INV-" + sfx, itemId, "PGB-" + sfx,
+                LocalDate.now().plusMonths(12), 20, new BigDecimal("20.00"), new BigDecimal("50.00"));
+
+        MvcResult custRes = mockMvc.perform(post("/api/v1/customers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Paginated Patient %s",
+                                  "phone": "%s",
+                                  "phoneCountryCode": "+977"
+                                }
+                                """.formatted(sfx, phone)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long customerId = objectMapper.readTree(custRes.getResponse().getContentAsString()).get("id").asLong();
+
+        String thirdInvoiceNumber = "";
+        for (int i = 1; i <= 7; i++) {
+            MvcResult res = mockMvc.perform(post("/api/v1/bills/finalize")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .header("X-Terminal-Code", "Counter-1")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "customerId": %d,
+                                      "customerName": "Paginated Patient %s",
+                                      "customerPhone": "%s",
+                                      "items": [{"itemId": %d, "sellUnitMode": "PACK", "quantity": 1, "discountPercent": 0}],
+                                      "payments": [{"paymentMode": "CASH", "amount": 50.00}]
+                                    }
+                                    """.formatted(customerId, sfx, phone, itemId)))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+            if (i == 3) {
+                thirdInvoiceNumber = objectMapper.readTree(res.getResponse().getContentAsString())
+                        .get("invoiceNumber").asString();
+            }
+        }
+
+        // Ledger bounds preview strictly to latest 5 while reporting totalInvoiceCount=7
+        mockMvc.perform(get("/api/v1/customers/" + customerId + "/ledger")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalInvoiceCount").value(7))
+                .andExpect(jsonPath("$.invoices.length()").value(5));
+
+        // Paginated endpoint serves page 0 (5 rows), page 1 (2 rows), and invoice search
+        mockMvc.perform(get("/api/v1/customers/" + customerId + "/invoices?page=0&size=5")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(7))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.content.length()").value(5))
+                .andExpect(jsonPath("$.hasNext").value(true));
+
+        mockMvc.perform(get("/api/v1/customers/" + customerId + "/invoices?page=1&size=5")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.hasNext").value(false));
+
+        mockMvc.perform(get("/api/v1/customers/" + customerId + "/invoices?page=0&size=5&q=" + thirdInvoiceNumber)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].invoiceNumber").value(thirdInvoiceNumber));
     }
 
     private String login(String username, String password, String tenantSlug, String terminalCode) throws Exception {

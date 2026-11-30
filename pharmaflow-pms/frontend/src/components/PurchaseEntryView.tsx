@@ -82,6 +82,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const [quarantineLogs, setQuarantineLogs] = useState<QuarantineStockLogDto[]>([]);
   const [inventorySummary, setInventorySummary] = useState<InventoryItemSummaryDto[]>([]);
   const [supplierReturns, setSupplierReturns] = useState<SupplierReturnDto[]>([]);
+  const [latestPurchaseRates, setLatestPurchaseRates] = useState<Record<string, number>>({});
   const [previewDebitNote, setPreviewDebitNote] = useState<SupplierReturnDto | null>(null);
 
   const [supplierId, setSupplierId] = useState<number | ''>('');
@@ -130,13 +131,14 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const loadData = useCallback(async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     try {
-      const [supList, medList, invList, qList, stockList, srList] = await Promise.all([
+      const [supList, medList, invList, qList, stockList, srList, rateMap] = await Promise.all([
         pharmaApi.listSuppliers(),
         pharmaApi.searchCatalog(),
         pharmaApi.listPurchases(),
         pharmaApi.listQuarantine('PENDING_SUPPLIER_RETURN'),
         pharmaApi.listInventory(),
         pharmaApi.listSupplierReturns(),
+        pharmaApi.getLatestPurchaseRates().catch(() => ({})),
       ]);
       setSuppliers(supList);
       setCatalog(medList);
@@ -144,6 +146,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
       setQuarantineLogs(qList);
       setInventorySummary(stockList);
       setSupplierReturns(srList);
+      setLatestPurchaseRates(rateMap);
       if (supList.length > 0 && supplierId === '') {
         setSupplierId(supList[0].id);
       }
@@ -769,7 +772,46 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
                     +{addedUnits}
                   </td>
                   <td className="py-2 px-3 text-right font-mono-num font-semibold text-[#0F172A]">
-                    {formatMoney(total, currency)}
+                    <div>{formatMoney(total, currency)}</div>
+                    {(() => {
+                      const buyNum = Number.parseFloat(row.purchaseRatePerPack) || 0;
+                      const effBuy =
+                        buyNum > 0 && row.packsQuantity > 0
+                          ? (buyNum * row.packsQuantity) / Math.max(1, row.packsQuantity + row.freePacksQuantity)
+                          : buyNum;
+                      const mrpNum = Number.parseFloat(row.mrpPerPack) || 0;
+                      const marginPct = mrpNum > 0 && effBuy > 0 ? ((mrpNum - effBuy) / mrpNum) * 100 : null;
+                      const prevRate = row.itemId !== '' ? latestPurchaseRates[String(row.itemId)] : undefined;
+                      const hikePct =
+                        prevRate && prevRate > 0 && effBuy > prevRate + 0.01
+                          ? ((effBuy - prevRate) / prevRate) * 100
+                          : null;
+                      return (
+                        <div className="flex flex-wrap justify-end gap-1 mt-0.5 text-[10px]">
+                          {marginPct != null && (
+                            <span
+                              className={`px-1 rounded font-semibold ${
+                                marginPct >= 20
+                                  ? 'bg-[#ECFDF5] text-[#047857]'
+                                  : marginPct >= 10
+                                    ? 'bg-[#FFFBEB] text-[#B45309]'
+                                    : 'bg-[#FEF2F2] text-[#B91C1C]'
+                              }`}
+                            >
+                              {marginPct.toFixed(1)}% Margin
+                            </span>
+                          )}
+                          {hikePct != null && (
+                            <span
+                              title={`Previous batch rate: ${formatMoney(prevRate!, currency)}`}
+                              className="px-1 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] font-semibold"
+                            >
+                              +{hikePct.toFixed(1)}% Hike
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td className="py-2 px-2 text-right">
                     {rows.length > 1 && (

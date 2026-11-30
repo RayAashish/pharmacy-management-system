@@ -100,6 +100,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   const [payments, setPayments] = useState<PaymentRow[]>([
     { id: 'pay-1', paymentMode: 'CASH', amount: '', referenceNo: '' },
   ]);
+  const [isPaymentManuallyEdited, setIsPaymentManuallyEdited] = useState(false);
 
   const [heldBills, setHeldBills] = useState<HeldBillSummaryDto[]>([]);
   const [showHeldDrawer, setShowHeldDrawer] = useState(false);
@@ -352,14 +353,24 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     };
   }, [cart, billDiscountPercent, payments]);
 
-  // Keep single payment row synced when empty or pristine
+  // Auto-synchronize single payment input with Grand Total unless manually edited or split
   useEffect(() => {
-    if (payments.length === 1 && payments[0].amount === '' && totals.grandTotal > 0) {
-      setPayments([{ ...payments[0], amount: totals.grandTotal.toFixed(2) }]);
-    } else if (cart.length === 0 && payments.length === 1 && payments[0].amount !== '') {
-      setPayments([{ ...payments[0], amount: '' }]);
+    if (cart.length === 0) {
+      setIsPaymentManuallyEdited(false);
+      setPayments((prev) =>
+        prev.length === 1 && prev[0].amount === '' && prev[0].paymentMode === 'CASH'
+          ? prev
+          : [{ id: 'pay-1', paymentMode: 'CASH', amount: '', referenceNo: '' }]
+      );
+      return;
     }
-  }, [totals.grandTotal, cart.length]);
+    if (!isPaymentManuallyEdited && payments.length === 1) {
+      const targetStr = totals.grandTotal.toFixed(2);
+      if (payments[0].amount !== targetStr) {
+        setPayments([{ ...payments[0], amount: targetStr }]);
+      }
+    }
+  }, [totals.grandTotal, cart.length, isPaymentManuallyEdited, payments]);
 
   const addItemToCart = useCallback(
     (posItem: PosSearchItemDto) => {
@@ -446,6 +457,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     setHoldLabel('');
     setNotes('');
     setControlledDetails(null);
+    setIsPaymentManuallyEdited(false);
     setPayments([{ id: 'pay-1', paymentMode: 'CASH', amount: '', referenceNo: '' }]);
     searchInputRef.current?.focus();
   };
@@ -520,17 +532,28 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     const parsedPayments = payments
       .map((p) => ({
         paymentMode: p.paymentMode,
-        amount: Number.parseFloat(p.amount) || 0,
+        amount: Math.max(0, Number.parseFloat(p.amount) || 0),
         referenceNo: p.referenceNo.trim(),
       }))
       .filter((p) => p.amount > 0);
 
     if (parsedPayments.length === 0) {
       parsedPayments.push({
-        paymentMode: 'CASH',
-        amount: totals.grandTotal,
+        paymentMode: payments[0]?.paymentMode ?? 'CASH',
+        amount: isPaymentManuallyEdited ? 0 : totals.grandTotal,
         referenceNo: '',
       });
+    }
+
+    const walkInHasUnpaidCredit =
+      selectedCustomerId === null &&
+      (totals.balanceDue > 0 || parsedPayments.some((p) => p.paymentMode === 'CREDIT_ACCOUNT'));
+    if (walkInHasUnpaidCredit) {
+      setFeedback({
+        kind: 'error',
+        text: 'Walk-in customers cannot purchase on credit. Collect full payment or select/register a customer.',
+      });
+      return;
     }
 
     setSubmitting(true);
@@ -940,6 +963,22 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                               Rate: {formatMoney(effectiveRate, currency)} /{' '}
                               {formatUnitLabel(item.unitType, item.dosageForm, line.sellUnitMode, 1)}
                             </div>
+                            {selectedBatch && selectedBatch.daysToExpiry <= 45 && (
+                              <div
+                                className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                                  line.courseDays !== '' && Number(line.courseDays) > selectedBatch.daysToExpiry
+                                    ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                                }`}
+                              >
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {line.courseDays !== '' && Number(line.courseDays) > selectedBatch.daysToExpiry
+                                    ? `Course (${line.courseDays}d) exceeds batch expiry (${selectedBatch.daysToExpiry}d)!`
+                                    : `Exp in ${selectedBatch.daysToExpiry}d — Verify course fits before expiry`}
+                                </span>
+                              </div>
+                            )}
                             {overStock && (
                               <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FFFBEB] border border-[#FDE68A] text-[#B45309] text-[10px] font-semibold">
                                 <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -1215,10 +1254,17 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                     const cust = customers.find((c) => c.id === id);
                     if (cust) {
                       setCustomerName(cust.name);
-                      setCustomerPhone(cust.phone);
+                      setCustomerPhone(
+                        cust.phone ? `${cust.phoneCountryCode ?? '+977'} ${cust.phone}` : ''
+                      );
                     } else {
                       setCustomerName('Walk-in Customer');
                       setCustomerPhone('');
+                      setPayments((prev) =>
+                        prev.map((p) =>
+                          p.paymentMode === 'CREDIT_ACCOUNT' ? { ...p, paymentMode: 'CASH' } : p
+                        )
+                      );
                     }
                   }}
                   className="w-full px-2.5 py-1.5 text-xs border border-[#CBD5E1] rounded bg-[#F8FAFC] focus:outline-none focus:border-[#0F766E]"
@@ -1226,22 +1272,49 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                   <option value="">Walk-in Customer (New / Anonymous)</option>
                   {customers.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} {c.phone ? `(${c.phone})` : ''} · Khata {formatMoney(c.creditBalance, currency)}
+                      {c.name}{' '}
+                      {c.phone ? `(${c.phoneCountryCode ?? '+977'} ${c.phone})` : ''} · Used{' '}
+                      {formatMoney(c.creditBalance, currency)} / Avail{' '}
+                      {formatMoney(Math.max(0, c.creditLimit - c.creditBalance), currency)}
                     </option>
                   ))}
                 </select>
-                {selectedCustomer && (
-                  <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono-num">
-                    <span className={selectedCustomer.creditBalance > 0 ? 'text-[#B91C1C] font-semibold' : 'text-[#047857]'}>
-                      Bal: {formatMoney(selectedCustomer.creditBalance, currency)} / Lim {formatMoney(selectedCustomer.creditLimit, currency)}
-                    </span>
-                    {selectedCustomer.chronicNotes && (
-                      <span className="font-sans text-[#0F766E] truncate max-w-[180px]" title={selectedCustomer.chronicNotes}>
-                        {selectedCustomer.chronicNotes}
-                      </span>
-                    )}
-                  </div>
-                )}
+                {selectedCustomer && (() => {
+                  const used = Math.max(0, selectedCustomer.creditBalance);
+                  const limit = Math.max(0, selectedCustomer.creditLimit);
+                  const available = Math.max(0, round2(limit - used));
+                  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+                  const barTone =
+                    pct >= 80 ? 'bg-[#B91C1C]' : pct >= 50 ? 'bg-[#D97706]' : 'bg-[#0F766E]';
+                  return (
+                    <div className="mt-2 p-2 rounded border border-[#E2E8F0] bg-[#F8FAFC] space-y-1.5 text-[10px]">
+                      <div className="grid grid-cols-3 gap-1.5 font-mono-num">
+                        <div>
+                          <div className="text-[#64748B] font-sans uppercase text-[9px]">Credit Used</div>
+                          <div className={`font-bold ${used > 0 ? 'text-[#B91C1C]' : 'text-[#047857]'}`}>
+                            {formatMoney(used, currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[#64748B] font-sans uppercase text-[9px]">Credit Limit</div>
+                          <div className="font-semibold text-[#0F172A]">{formatMoney(limit, currency)}</div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[#64748B] font-sans uppercase text-[9px]">Available</div>
+                          <div className="font-bold text-[#0F766E]">{formatMoney(available, currency)}</div>
+                        </div>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#E2E8F0] overflow-hidden">
+                        <div className={`h-full transition-all ${barTone}`} style={{ width: `${pct}%` }} />
+                      </div>
+                      {selectedCustomer.chronicNotes && (
+                        <div className="text-[#0F766E] truncate" title={selectedCustomer.chronicNotes}>
+                          Clinical: {selectedCustomer.chronicNotes}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -1333,7 +1406,8 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setIsPaymentManuallyEdited(false);
                       setPayments([
                         {
                           id: 'pay-1',
@@ -1341,15 +1415,16 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                           amount: totals.grandTotal.toFixed(2),
                           referenceNo: '',
                         },
-                      ])
-                    }
+                      ]);
+                    }}
                     className="text-[11px] font-medium text-[#0F766E] hover:underline cursor-pointer"
                   >
                     Exact
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setIsPaymentManuallyEdited(true);
                       setPayments((prev) => [
                         ...prev,
                         {
@@ -1358,8 +1433,8 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                           amount: totals.balanceDue > 0 ? totals.balanceDue.toFixed(2) : '0.00',
                           referenceNo: '',
                         },
-                      ])
-                    }
+                      ]);
+                    }}
                     className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#334155] hover:text-[#0F172A] cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
@@ -1383,7 +1458,9 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                     <option value="CASH">Cash</option>
                     <option value="QR_DIGITAL">QR / Digital</option>
                     <option value="CARD">Card POS</option>
-                    <option value="CREDIT_ACCOUNT">Credit Acct</option>
+                    <option value="CREDIT_ACCOUNT" disabled={selectedCustomerId === null}>
+                      {selectedCustomerId === null ? 'Credit Acct (Select Customer)' : 'Credit Acct (Khata)'}
+                    </option>
                   </select>
                   <input
                     type="number"
@@ -1392,6 +1469,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                     value={pay.amount}
                     onChange={(e) => {
                       const val = e.target.value;
+                      setIsPaymentManuallyEdited(true);
                       setPayments((prev) =>
                         prev.map((p) => (p.id === pay.id ? { ...p, amount: val } : p))
                       );
@@ -1416,7 +1494,11 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
               <div className="flex justify-between text-xs font-mono-num pt-1">
                 <span className="text-[#475569]">
-                  {totals.balanceDue > 0 ? 'Balance Due' : 'Change Due'}
+                  {totals.balanceDue > 0
+                    ? selectedCustomerId !== null
+                      ? 'Balance Due (Debits Khata)'
+                      : 'Balance Due'
+                    : 'Change Due'}
                 </span>
                 <span
                   className={`font-semibold ${
@@ -1426,6 +1508,13 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                   {formatMoney(totals.balanceDue > 0 ? totals.balanceDue : totals.changeAmount, currency)}
                 </span>
               </div>
+              {cart.length > 0 &&
+                selectedCustomerId === null &&
+                (totals.balanceDue > 0 || payments.some((p) => p.paymentMode === 'CREDIT_ACCOUNT')) && (
+                  <div className="p-2 rounded border border-[#FECACA] bg-[#FEF2F2] text-[11px] font-medium text-[#B91C1C]">
+                    Walk-in customers cannot purchase on credit. Collect full payment or select/register a customer.
+                  </div>
+                )}
             </div>
 
             {/* Action Buttons */}
@@ -1442,7 +1531,12 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
               <button
                 type="button"
-                disabled={submitting || cart.length === 0}
+                disabled={
+                  submitting ||
+                  cart.length === 0 ||
+                  (selectedCustomerId === null &&
+                    (totals.balanceDue > 0 || payments.some((p) => p.paymentMode === 'CREDIT_ACCOUNT')))
+                }
                 onClick={() => void handleFinalizeBill()}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-md bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
               >

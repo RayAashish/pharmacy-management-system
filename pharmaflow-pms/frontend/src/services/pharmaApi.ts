@@ -13,6 +13,7 @@ import {
   CounterShiftDto,
   CustomerCreditPaymentDto,
   CustomerDto,
+  CustomerInvoicePageDto,
   CustomerLedgerDto,
   CustomerRevisionDto,
   DosageForm,
@@ -198,6 +199,8 @@ export const pharmaApi = {
     if (dosageForm) params.set('dosageForm', dosageForm);
     return apiClient.get<InventoryItemSummaryDto[]>(`/api/v1/inventory?${params.toString()}`);
   },
+  getLatestPurchaseRates: () =>
+    apiClient.get<Record<string, number>>('/api/v1/inventory/latest-purchase-rates'),
 
   adjustStock: (payload: {
     batchId: number;
@@ -475,6 +478,9 @@ export const pharmaApi = {
   createCustomer: (payload: {
     name: string;
     phone?: string;
+    phoneCountryCode?: string;
+    idDocumentType?: string | null;
+    idDocumentNumber?: string | null;
     address?: string;
     creditLimit?: number;
     chronicNotes?: string;
@@ -484,6 +490,9 @@ export const pharmaApi = {
     payload: {
       name: string;
       phone?: string;
+      phoneCountryCode?: string;
+      idDocumentType?: string | null;
+      idDocumentNumber?: string | null;
       address?: string;
       creditLimit?: number;
       chronicNotes?: string;
@@ -491,12 +500,21 @@ export const pharmaApi = {
   ) => apiClient.put<CustomerDto>(`/api/v1/customers/${id}`, payload),
   listDeletedCustomers: (q?: string) =>
     apiClient.get<CustomerDto[]>(`/api/v1/customers/deleted${q ? `?q=${encodeURIComponent(q)}` : ''}`),
-  deleteCustomer: (id: number, payload?: { reason?: string; adminOverride?: boolean }) =>
-    apiClient.delete<CustomerDto>(`/api/v1/customers/${id}`, payload ?? {}),
+  deleteCustomer: (
+    id: number,
+    payload?: { reason?: string; adminOverride?: boolean; currentPassword?: string }
+  ) => apiClient.delete<CustomerDto>(`/api/v1/customers/${id}`, payload ?? {}),
   restoreCustomer: (id: number) =>
     apiClient.post<CustomerDto>(`/api/v1/customers/${id}/restore`),
   getCustomerHistory: (id: number) =>
     apiClient.get<CustomerRevisionDto[]>(`/api/v1/customers/${id}/history`),
+  getCustomerInvoices: (id: number, page = 0, size = 10, q?: string) => {
+    const params = new URLSearchParams();
+    params.set('page', String(page));
+    params.set('size', String(size));
+    if (q && q.trim()) params.set('q', q.trim());
+    return apiClient.get<CustomerInvoicePageDto>(`/api/v1/customers/${id}/invoices?${params.toString()}`);
+  },
   listRefillAlerts: (windowDays = 3, overdueDays = 7) =>
     apiClient.get<RefillAlertDto[]>(`/api/v1/customers/refills/due?windowDays=${windowDays}&overdueDays=${overdueDays}`),
   recordRefillReminder: (billItemId: number, payload?: { channel?: string; messageText?: string }) =>

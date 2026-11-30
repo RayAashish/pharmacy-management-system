@@ -93,9 +93,11 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<EditableScannedRow[]>([]);
+  const [latestRates, setLatestRates] = useState<Record<string, number>>({});
 
   useEffect(() => {
     void pharmaApi.getScannerStatus().then(setScannerStatus).catch(() => null);
+    void pharmaApi.getLatestPurchaseRates().then(setLatestRates).catch(() => ({}));
   }, []);
 
   useEffect(() => {
@@ -111,7 +113,7 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
     createNewCatalogItem: line.createNewCatalogItem,
     brandName: line.rawMedicineName,
     genericSalt: line.genericSaltGuess || line.rawMedicineName,
-    manufacturer: 'Wholesale Entry',
+    manufacturer: line.manufacturerGuess || 'Wholesale Entry',
     dosageForm: line.dosageFormGuess,
     unitType: line.unitTypeGuess,
     unitsPerPack: line.unitsPerPack || 10,
@@ -650,8 +652,45 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
                       </div>
 
                       <div className="col-span-6 sm:col-span-4 text-right font-mono-num">
-                        <div className="text-[10px] text-[#64748B]">Line Total</div>
+                        <div className="text-[10px] text-[#64748B]">Line Total & Margin</div>
                         <div className="font-bold text-[#0F172A]">{formatMoney(lineTotal, currency)}</div>
+                        {(() => {
+                          const rateNum = Number.parseFloat(row.purchaseRatePerPack) || 0;
+                          const effBuy = rateNum * (1 - (row.discountPercent || 0) / 100);
+                          const mrpNum = Number.parseFloat(row.mrpPerPack) || 0;
+                          const marginPct = mrpNum > 0 && effBuy > 0 ? ((mrpNum - effBuy) / mrpNum) * 100 : null;
+                          const prevRate =
+                            row.existingMedicineId !== '' ? latestRates[String(row.existingMedicineId)] : undefined;
+                          const hikePct =
+                            prevRate && prevRate > 0 && effBuy > prevRate + 0.01
+                              ? ((effBuy - prevRate) / prevRate) * 100
+                              : null;
+                          return (
+                            <div className="flex flex-wrap justify-end gap-1 mt-0.5 text-[10px]">
+                              {marginPct != null && (
+                                <span
+                                  className={`px-1 py-0.2 rounded font-semibold ${
+                                    marginPct >= 20
+                                      ? 'bg-[#ECFDF5] text-[#047857]'
+                                      : marginPct >= 10
+                                        ? 'bg-[#FFFBEB] text-[#B45309]'
+                                        : 'bg-[#FEF2F2] text-[#B91C1C]'
+                                  }`}
+                                >
+                                  Margin {marginPct.toFixed(1)}%
+                                </span>
+                              )}
+                              {hikePct != null && (
+                                <span
+                                  title={`Previous batch rate: ${formatMoney(prevRate!, currency)}`}
+                                  className="px-1 py-0.2 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] font-semibold"
+                                >
+                                  Rate +{hikePct.toFixed(1)}%
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
 

@@ -73,6 +73,6 @@ pharmaflow:
         secret-key: ${AWS_S3_SECRET_KEY:}
   ai:
     gemini-api-key: ${GEMINI_API_KEY:}
-    default-model: gemini-3.5-flash
+    default-model: gemini-2.5-flash
   upload:
     dir: ${PHARMAFLOW_UPLOAD_DIR:auto}

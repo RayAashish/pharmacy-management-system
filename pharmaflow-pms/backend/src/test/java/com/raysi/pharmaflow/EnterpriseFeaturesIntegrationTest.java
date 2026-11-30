@@ -87,40 +87,11 @@ class EnterpriseFeaturesIntegrationTest {
         RegisteredTenant tenant = registerFreshTenant("scanner");
         String token = tenant.token();
 
-        // 1. Encrypt & save custom Gemini API key, confirm plaintext never leaves API or DB
-        String fakeKey = "AIzaSyTestSecretKey9876543210";
-        mockMvc.perform(put("/api/v1/settings/ai")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {
-                                  "aiScannerEnabled": true,
-                                  "geminiApiKey": "%s",
-                                  "clearCustomKey": false,
-                                  "preferredVisionModel": "gemini-3.5-flash"
-                                }
-                                """.formatted(fakeKey)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.hasCustomKey").value(true))
-                .andExpect(jsonPath("$.maskedKeyHint").value("AIza••••••••3210"));
-
-        String rawDtoBody = mockMvc.perform(get("/api/v1/settings/ai")
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        assertThat(rawDtoBody).doesNotContain(fakeKey);
-
-        String dbCipher = jdbcTemplate.queryForObject(
-                "SELECT gemini_api_key_encrypted FROM tenant_ai_settings WHERE tenant_id = ?",
-                String.class,
-                tenant.tenantId()
-        );
-        assertThat(dbCipher).isNotBlank().doesNotContain(fakeKey);
-
-        // 2. Seed one existing catalog medicine ("Dolo 650") so fuzzy matching resolves it automatically
+        // 1. Seed existing catalog medicines ("Dolo 650" and "Augmentin 625 Duo") for fuzzy & dosage-stripping matching
         long doloId = createMedicine(token, "DOLO-650-SCAN", "Dolo 650", "Paracetamol 650 mg", 15);
+        long augmentinId = createMedicine(token, "AUG-625-SCAN", "Augmentin 625 Duo", "Amoxicillin 500mg + Clavulanic Acid 125mg", 10);
 
-        // 3. Stage 1: Digital PDF >=120 chars parsed directly via PDFBOX_DIGITAL (zero external AI cost)
+        // 2a. Stage 1 Offline PDFBox (no Gemini key saved yet): delimited digital PDF -> PDFBOX_DIGITAL
         byte[] digitalPdf = buildDigitalInvoicePdf(
                 "Supplier: MediSupply Nepal Pvt Ltd",
                 "Invoice No: PO-PDF-901",
@@ -147,7 +118,66 @@ class EnterpriseFeaturesIntegrationTest {
         assertThat(pdfJson.get("lineItems").get(1).get("createNewCatalogItem").asBoolean()).isTrue();
         assertThat(new BigDecimal(pdfJson.get("discrepancy").asString())).isEqualByComparingTo("0.00");
 
-        // 4. Stage 2: Scanned/blank PDF renders page -> invokes GeminiVisionClient -> GEMINI_2_5_FLASH
+        // 2b. Coordinate-aware PDFBox table test: multi-line wrapped brand/salt/manufacturer cells
+        // must NOT turn "Lifesciences" or "(Psychotropic) · Helix Clinical" into fake rows,
+        // and "Augmentin 625 Duo Tablet" must auto-match "Augmentin 625 Duo" cleanly.
+        byte[] coordTablePdf = buildCoordinateWholesaleTablePdf();
+        MockMultipartFile coordFile = new MockMultipartFile(
+                "file", "everest-wholesale-table.pdf", "application/pdf", coordTablePdf
+        );
+        MvcResult coordScanRes = mockMvc.perform(multipart("/api/v1/purchases/scan-invoice")
+                        .file(coordFile)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.extractionEngine").value("PDFBOX_DIGITAL"))
+                .andExpect(jsonPath("$.itemsDetected").value(3))
+                .andReturn();
+        JsonNode coordJson = objectMapper.readTree(coordScanRes.getResponse().getContentAsString());
+        JsonNode coordItems = coordJson.get("lineItems");
+        assertThat(coordItems.get(0).get("rawMedicineName").asString()).contains("Augmentin 625 Duo");
+        assertThat(coordItems.get(0).get("matchedMedicineId").asLong()).isEqualTo(augmentinId);
+        assertThat(coordItems.get(0).get("confidenceStatus").asString()).isEqualTo("READY_GREEN");
+        assertThat(coordItems.get(0).get("manufacturerGuess").asString()).isEqualTo("GSK");
+        assertThat(new BigDecimal(coordItems.get(0).get("mrpPerPack").asString())).isEqualByComparingTo("210.00");
+        assertThat(new BigDecimal(coordItems.get(0).get("purchaseRatePerPack").asString())).isEqualByComparingTo("168.00");
+        assertThat(new BigDecimal(coordItems.get(0).get("discountPercent").asString())).isEqualByComparingTo("5.00");
+        assertThat(new BigDecimal(coordItems.get(0).get("printedLineTotal").asString())).isEqualByComparingTo("3192.00");
+        assertThat(coordItems.get(1).get("rawMedicineName").asString()).isEqualTo("Atorva 20 Tablet");
+        assertThat(coordItems.get(1).get("manufacturerGuess").asString()).isEqualTo("Zydus Lifesciences");
+        assertThat(coordItems.get(2).get("rawMedicineName").asString()).isEqualTo("Alpramed 0.5 Tablet");
+        assertThat(coordItems.get(2).get("manufacturerGuess").asString()).isEqualTo("Helix Clinical");
+
+        // 3. Encrypt & save custom Gemini API key, confirm plaintext never leaves API or DB
+        String fakeKey = "AIzaSyTestSecretKey9876543210";
+        mockMvc.perform(put("/api/v1/settings/ai")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "aiScannerEnabled": true,
+                                  "geminiApiKey": "%s",
+                                  "clearCustomKey": false,
+                                  "preferredVisionModel": "gemini-2.5-flash"
+                                }
+                                """.formatted(fakeKey)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hasCustomKey").value(true))
+                .andExpect(jsonPath("$.maskedKeyHint").value("AIza••••••••3210"));
+
+        String rawDtoBody = mockMvc.perform(get("/api/v1/settings/ai")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(rawDtoBody).doesNotContain(fakeKey);
+
+        String dbCipher = jdbcTemplate.queryForObject(
+                "SELECT gemini_api_key_encrypted FROM tenant_ai_settings WHERE tenant_id = ?",
+                String.class,
+                tenant.tenantId()
+        );
+        assertThat(dbCipher).isNotBlank().doesNotContain(fakeKey);
+
+        // 4. Priority Gemini routing: with a configured key, BOTH digital PDF & scanned PDF route to GEMINI_2_5_FLASH
         when(geminiVisionClient.extractFromImages(anyString(), anyString(), anyList(), anyString(), any()))
                 .thenReturn(new InvoiceOcrDtos.GeminiExtractedInvoice(
                         "Himalayan Pharma Wholesale",
@@ -170,6 +200,13 @@ class EnterpriseFeaturesIntegrationTest {
                                 new BigDecimal("180.00")
                         ))
                 ));
+
+        mockMvc.perform(multipart("/api/v1/purchases/scan-invoice")
+                        .file(pdfFile)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.extractionEngine").value("GEMINI_2_5_FLASH"))
+                .andExpect(jsonPath("$.supplierInvoiceNumber").value("GEM-INV-77"));
 
         byte[] blankScannedPdf = buildBlankPdf();
         MockMultipartFile scannedFile = new MockMultipartFile(
@@ -923,6 +960,100 @@ class EnterpriseFeaturesIntegrationTest {
             doc.save(baos);
             return baos.toByteArray();
         }
+    }
+
+    private static byte[] buildCoordinateWholesaleTablePdf() throws Exception {
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            PDType1Font font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                drawText(cs, font, 10, 36, 760, "EVEREST MEDICO DISTRIBUTORS PVT. LTD.");
+                drawText(cs, font, 9, 36, 744, "Invoice No: EMD-2083-04916   Invoice Date: 2026-11-28");
+
+                // Header
+                drawText(cs, font, 8, 30, 710, "#");
+                drawText(cs, font, 8, 52, 710, "Item / Medicine & Salt");
+                drawText(cs, font, 8, 220, 710, "Batch No.");
+                drawText(cs, font, 8, 280, 710, "Expiry");
+                drawText(cs, font, 8, 330, 710, "Pack");
+                drawText(cs, font, 8, 365, 710, "Qty");
+                drawText(cs, font, 8, 395, 710, "Free");
+                drawText(cs, font, 8, 425, 710, "MRP");
+                drawText(cs, font, 8, 465, 710, "Rate");
+                drawText(cs, font, 8, 500, 710, "Disc%");
+                drawText(cs, font, 8, 530, 710, "VAT%");
+                drawText(cs, font, 8, 560, 710, "Net Amt");
+
+                // Row 1 (multi-line wrapped brand + salt)
+                drawText(cs, font, 8, 30, 690, "1");
+                drawText(cs, font, 8, 52, 690, "Augmentin 625 Duo");
+                drawText(cs, font, 8, 52, 678, "Tablet");
+                drawText(cs, font, 7, 52, 666, "Amoxicillin 500mg +");
+                drawText(cs, font, 7, 52, 656, "Clavulanic Acid 125mg · GSK");
+                drawText(cs, font, 8, 220, 690, "AUG2619A");
+                drawText(cs, font, 8, 280, 690, "09/2028");
+                drawText(cs, font, 8, 330, 690, "1x10");
+                drawText(cs, font, 8, 365, 690, "20");
+                drawText(cs, font, 8, 395, 690, "2");
+                drawText(cs, font, 8, 425, 690, "210.00");
+                drawText(cs, font, 8, 465, 690, "168.00");
+                drawText(cs, font, 8, 500, 690, "5.0");
+                drawText(cs, font, 8, 530, 690, "0");
+                drawText(cs, font, 8, 560, 690, "3,192.00");
+
+                // Row 2 ("Lifesciences" wraps onto next Y line without Batch/Numbers!)
+                drawText(cs, font, 8, 30, 636, "2");
+                drawText(cs, font, 8, 52, 636, "Atorva 20 Tablet");
+                drawText(cs, font, 7, 52, 624, "Atorvastatin 20mg · Zydus");
+                drawText(cs, font, 7, 52, 614, "Lifesciences");
+                drawText(cs, font, 8, 220, 636, "ATV7714K");
+                drawText(cs, font, 8, 280, 636, "06/2028");
+                drawText(cs, font, 8, 330, 636, "1x15");
+                drawText(cs, font, 8, 365, 636, "15");
+                drawText(cs, font, 8, 395, 636, "0");
+                drawText(cs, font, 8, 425, 636, "142.00");
+                drawText(cs, font, 8, 465, 636, "110.00");
+                drawText(cs, font, 8, 500, 636, "2.0");
+                drawText(cs, font, 8, 530, 636, "0");
+                drawText(cs, font, 8, 560, 636, "1,617.00");
+
+                // Row 3 ("(Psychotropic) · Helix Clinical" wraps onto next Y line)
+                drawText(cs, font, 8, 30, 592, "3");
+                drawText(cs, font, 8, 52, 592, "Alpramed 0.5 Tablet");
+                drawText(cs, font, 7, 52, 580, "Alprazolam 0.5mg");
+                drawText(cs, font, 7, 52, 570, "(Psychotropic) · Helix Clinical");
+                drawText(cs, font, 8, 220, 592, "ALP5520P");
+                drawText(cs, font, 8, 280, 592, "04/2028");
+                drawText(cs, font, 8, 330, 592, "1x10");
+                drawText(cs, font, 8, 365, 592, "10");
+                drawText(cs, font, 8, 395, 592, "0");
+                drawText(cs, font, 8, 425, 592, "42.00");
+                drawText(cs, font, 8, 465, 592, "32.00");
+                drawText(cs, font, 8, 500, 592, "0.0");
+                drawText(cs, font, 8, 530, 592, "0");
+                drawText(cs, font, 8, 560, 592, "320.00");
+
+                drawText(cs, font, 9, 430, 540, "Grand Total: 5,129.00");
+            }
+            doc.save(baos);
+            return baos.toByteArray();
+        }
+    }
+
+    private static void drawText(
+            PDPageContentStream cs,
+            PDType1Font font,
+            float size,
+            float x,
+            float y,
+            String text
+    ) throws Exception {
+        cs.beginText();
+        cs.setFont(font, size);
+        cs.newLineAtOffset(x, y);
+        cs.showText(text);
+        cs.endText();
     }
 
     private static byte[] buildBlankPdf() throws Exception {

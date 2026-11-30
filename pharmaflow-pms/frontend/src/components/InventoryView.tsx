@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  MessageCircle,
   Package,
   Plus,
   Search,
@@ -27,6 +28,7 @@ import {
   UnitType,
   UserRole,
 } from '../types';
+import { DistributorWhatsappModal, WhatsappOrderLine } from './DistributorWhatsappModal';
 import { MultiSaltInput } from './MultiSaltInput';
 import { formatMoney, formatScheduleBadge } from '../utils/formatters';
 
@@ -46,6 +48,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+  const [waOrderOpen, setWaOrderOpen] = useState(false);
+  const [waOrderLoading, setWaOrderLoading] = useState(false);
+  const [waOrderLines, setWaOrderLines] = useState<WhatsappOrderLine[]>([]);
 
   // Stock Adjustment Modal
   const [adjustTarget, setAdjustTarget] = useState<{
@@ -114,6 +119,64 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
       else next.add(itemId);
       return next;
     });
+  };
+
+  const openWhatsappOrderModal = async () => {
+    setWaOrderLoading(true);
+    try {
+      const [lowStockRows, nearExpiryRows] = await Promise.all([
+        pharmaApi.listInventory('', 'LOW_STOCK').catch(() => []),
+        pharmaApi.listInventory('', 'NEAR_EXPIRY').catch(() => []),
+      ]);
+      const byItemId = new Map<number, WhatsappOrderLine>();
+
+      const addRow = (row: InventoryItemSummaryDto, reason: 'LOW_STOCK' | 'NEAR_EXPIRY') => {
+        const unitsPerPack = Math.max(1, row.item.unitsPerPack || 10);
+        const targetUnits = Math.max(row.item.reorderLevelBaseUnits * 2, unitsPerPack * 2);
+        const deficit = Math.max(unitsPerPack, targetUnits - row.totalAvailableBaseUnits);
+        const suggestedPacks = Math.max(2, Math.ceil(deficit / unitsPerPack));
+        const existing = byItemId.get(row.item.id);
+        if (existing) {
+          existing.reasonTag = 'LOW_AND_EXPIRING';
+          existing.suggestedPacks = Math.max(existing.suggestedPacks, suggestedPacks);
+          return;
+        }
+        byItemId.set(row.item.id, {
+          itemId: row.item.id,
+          brandName: row.item.brandName,
+          genericSalt: row.item.genericSalt,
+          currentStockLabel: `${row.formattedAvailable} (${row.totalAvailableBaseUnits} u / Min ${row.item.reorderLevelBaseUnits})`,
+          reasonTag: reason,
+          suggestedPacks,
+          unitsPerPack,
+          included: true,
+        });
+      };
+
+      lowStockRows.forEach((row) => addRow(row, 'LOW_STOCK'));
+      nearExpiryRows.forEach((row) => addRow(row, 'NEAR_EXPIRY'));
+
+      if (byItemId.size === 0 && items.length > 0) {
+        items.slice(0, 15).forEach((row) => {
+          const unitsPerPack = Math.max(1, row.item.unitsPerPack || 10);
+          byItemId.set(row.item.id, {
+            itemId: row.item.id,
+            brandName: row.item.brandName,
+            genericSalt: row.item.genericSalt,
+            currentStockLabel: `${row.formattedAvailable} (${row.totalAvailableBaseUnits} u)`,
+            reasonTag: row.lowStock ? 'LOW_STOCK' : row.nearExpiryBatchCount > 0 ? 'NEAR_EXPIRY' : 'REORDER',
+            suggestedPacks: 2,
+            unitsPerPack,
+            included: row.lowStock || row.nearExpiryBatchCount > 0,
+          });
+        });
+      }
+
+      setWaOrderLines(Array.from(byItemId.values()));
+      setWaOrderOpen(true);
+    } finally {
+      setWaOrderLoading(false);
+    }
   };
 
   const openMedModal = (target: MedicineItemDto | 'NEW') => {
@@ -329,6 +392,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
             <option value="SURGICAL">Surgical</option>
             <option value="OTC">OTC</option>
           </select>
+
+          <button
+            type="button"
+            disabled={waOrderLoading}
+            onClick={() => void openWhatsappOrderModal()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#BBF7D0] bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold cursor-pointer disabled:opacity-60"
+            title="Generate 1-click WhatsApp reorder list for Low Stock & Near-Expiry medicines"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>{waOrderLoading ? 'Preparing PO...' : 'WhatsApp Reorder PO'}</span>
+          </button>
 
           {canManage && (
             <button
@@ -895,6 +969,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
           </div>
         </div>
       )}
+
+      <DistributorWhatsappModal
+        open={waOrderOpen}
+        onClose={() => setWaOrderOpen(false)}
+        pharmacyName={storeSettings.storeName}
+        initialLines={waOrderLines}
+        subtitle="Pre-loaded from live Low Stock and Near-Expiry inventory across your pharmacy."
+      />
     </div>
   );
 };

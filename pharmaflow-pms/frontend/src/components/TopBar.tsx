@@ -132,7 +132,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             size={24}
           />
           <div className="leading-tight min-w-0">
-            <div className="text-sm font-semibold text-[#0F172A] truncate max-w-[120px] xl:max-w-[165px]">
+            <div className="text-xs xl:text-sm font-semibold text-[#0F172A] truncate max-w-[100px] xl:max-w-[165px]">
               {isSuperAdmin ? 'PharmaFlow SaaS Console' : storeSettings.storeName}
             </div>
             <div className="hidden 2xl:block text-[10px] text-[#64748B] tracking-wide uppercase">
@@ -144,7 +144,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {/* Center: Primary Navigation */}
-        <nav className="hidden md:flex flex-1 min-w-0 items-center gap-0.5 xl:gap-1 overflow-x-auto px-1">
+        <nav className="hidden md:flex flex-1 min-w-0 items-center gap-0.5 xl:gap-1 overflow-x-auto no-scrollbar px-0.5">
           {visibleNavItems.map((item) => {
             const active = activeView === item.id;
             return (

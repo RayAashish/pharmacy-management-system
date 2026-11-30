@@ -8,6 +8,7 @@ import com.raysi.pharmaflow.catalog.model.UnitType;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.Map;
 
 public interface InventoryService {
 
@@ -57,6 +58,8 @@ public interface InventoryService {
     List<InventoryDtos.SupplierReturnDto> listSupplierReturns();
 
     InventoryDtos.SupplierReturnDto createSupplierReturn(InventoryDtos.CreateSupplierReturnRequest request);
+
+    Map<Long, java.math.BigDecimal> getLatestPurchaseRates();
 
     static String formatStockDisplay(long baseUnits, int unitsPerPack, DosageForm dosageForm, UnitType unitType) {
         String packSingular = switch (unitType) {

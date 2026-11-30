@@ -663,7 +663,7 @@ class DeltaFeaturesIntegrationTest {
                                   ]
                                 }
                                 """.formatted(customerId, medId)))
-                .andExpect(status().is(422))
+                .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CREDIT_LIMIT_EXCEEDED"));
 
         // Credit sale Rs 200.00 (1 pack = 10 tabs @ 20/tab)

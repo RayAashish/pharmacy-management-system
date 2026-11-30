@@ -75,8 +75,29 @@ public final class InvoiceOcrDtos {
             @Nullable BigDecimal purchaseRatePerPack,
             @Nullable BigDecimal discountPercent,
             @Nullable BigDecimal taxRatePercent,
-            @Nullable BigDecimal printedLineTotal
-    ) {}
+            @Nullable BigDecimal printedLineTotal,
+            @Nullable String manufacturerGuess
+    ) {
+        public GeminiExtractedLine(
+                String rawMedicineName,
+                @Nullable String genericSaltGuess,
+                @Nullable String dosageFormGuess,
+                @Nullable String batchNumber,
+                @Nullable String expiryDate,
+                int packQuantity,
+                int freePackQuantity,
+                int unitsPerPack,
+                @Nullable BigDecimal mrpPerPack,
+                @Nullable BigDecimal purchaseRatePerPack,
+                @Nullable BigDecimal discountPercent,
+                @Nullable BigDecimal taxRatePercent,
+                @Nullable BigDecimal printedLineTotal
+        ) {
+            this(rawMedicineName, genericSaltGuess, dosageFormGuess, batchNumber, expiryDate,
+                    packQuantity, freePackQuantity, unitsPerPack, mrpPerPack, purchaseRatePerPack,
+                    discountPercent, taxRatePercent, printedLineTotal, null);
+        }
+    }
 
     public record GeminiExtractedInvoice(
             @Nullable String supplierName,
@@ -104,11 +125,11 @@ public final class InvoiceOcrDtos {
             String genericSaltGuess,
             DosageForm dosageFormGuess,
             UnitType unitTypeGuess,
+            int unitsPerPack,
             String batchNumber,
             @Nullable LocalDate expiryDate,
             int packQuantity,
             int freePackQuantity,
-            int unitsPerPack,
             BigDecimal mrpPerPack,
             BigDecimal purchaseRatePerPack,
             BigDecimal discountPercent,
@@ -120,8 +141,40 @@ public final class InvoiceOcrDtos {
             @Nullable Long matchedMedicineId,
             double matchConfidence,
             boolean createNewCatalogItem,
-            List<CatalogMatchSuggestion> suggestedMedicines
-    ) {}
+            List<CatalogMatchSuggestion> suggestedMedicines,
+            @Nullable String manufacturerGuess
+    ) {
+        public ScannedInvoiceLineDto(
+                String rowKey,
+                String rawMedicineName,
+                String genericSaltGuess,
+                DosageForm dosageFormGuess,
+                UnitType unitTypeGuess,
+                String batchNumber,
+                @Nullable LocalDate expiryDate,
+                int packQuantity,
+                int freePackQuantity,
+                int unitsPerPack,
+                BigDecimal mrpPerPack,
+                BigDecimal purchaseRatePerPack,
+                BigDecimal discountPercent,
+                BigDecimal taxRatePercent,
+                @Nullable BigDecimal printedLineTotal,
+                BigDecimal expectedLineTotal,
+                RowConfidenceStatus confidenceStatus,
+                String matchReason,
+                @Nullable Long matchedMedicineId,
+                double matchConfidence,
+                boolean createNewCatalogItem,
+                List<CatalogMatchSuggestion> suggestedMedicines
+        ) {
+            this(rowKey, rawMedicineName, genericSaltGuess, dosageFormGuess, unitTypeGuess,
+                    unitsPerPack, batchNumber, expiryDate, packQuantity, freePackQuantity,
+                    mrpPerPack, purchaseRatePerPack, discountPercent, taxRatePercent,
+                    printedLineTotal, expectedLineTotal, confidenceStatus, matchReason,
+                    matchedMedicineId, matchConfidence, createNewCatalogItem, suggestedMedicines, null);
+        }
+    }
 
     public record InvoiceScanResponse(
             UUID scanId,
