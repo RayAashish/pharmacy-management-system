@@ -10,6 +10,8 @@ public interface TenantService {
 
     TenantDtos.PublicStoreProfileDto getPublicStoreProfile(@Nullable String tenantSlug);
 
+    TenantDtos.WorkspaceBrandingDto getPublicWorkspaceBranding(String tenantSlug);
+
     List<TenantDtos.TerminalDto> listPublicTerminals(@Nullable String tenantSlug);
 
     TenantDtos.StoreSettingsDto getStoreSettings();

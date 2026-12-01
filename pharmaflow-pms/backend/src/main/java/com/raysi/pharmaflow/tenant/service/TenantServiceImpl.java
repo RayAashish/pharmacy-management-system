@@ -113,6 +113,50 @@ public class TenantServiceImpl implements TenantService {
 
     @Override
     @Transactional(readOnly = true)
+    public TenantDtos.WorkspaceBrandingDto getPublicWorkspaceBranding(String tenantSlug) {
+        String slug = tenantSlug != null ? tenantSlug.trim().toLowerCase() : "";
+        if (slug.isBlank()
+                || TenantContext.PLATFORM_TENANT_SLUG.equalsIgnoreCase(slug)
+                || "platform".equalsIgnoreCase(slug)) {
+            throw new NotFoundException("Pharmacy workspace not found.");
+        }
+        Tenant tenant = tenantRepository.findByTenantSlugIgnoreCase(slug)
+                .filter(t -> !TenantContext.PLATFORM_TENANT_ID.equals(t.getId()))
+                .orElseThrow(() -> new NotFoundException("Pharmacy workspace not found: " + slug));
+
+        TenantSettings settings = loadSettings(tenant.getId());
+        List<TenantDtos.PublicTerminalOptionDto> activeTerminals = terminalRepository
+                .findByTenantIdAndActiveTrueOrderByIdAsc(tenant.getId())
+                .stream()
+                .map(t -> new TenantDtos.PublicTerminalOptionDto(
+                        Objects.requireNonNull(t.getId()),
+                        t.getCode(),
+                        t.getName(),
+                        t.getName(),
+                        t.getTerminalType(),
+                        t.getReceiptPaperSize(),
+                        t.isActive()
+                ))
+                .toList();
+        String defaultCode = activeTerminals.isEmpty() ? "Counter-1" : activeTerminals.getFirst().code();
+        String displayName = !settings.getStoreName().isBlank() ? settings.getStoreName() : tenant.getPharmacyName();
+
+        return new TenantDtos.WorkspaceBrandingDto(
+                tenant.getId(),
+                tenant.getTenantSlug(),
+                displayName,
+                settings.getStoreName(),
+                settings.getTagline(),
+                settings.getLogoUrl(),
+                settings.getCalendarMode(),
+                settings.getCurrencySymbol(),
+                defaultCode,
+                activeTerminals
+        );
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<TenantDtos.TerminalDto> listPublicTerminals(@Nullable String tenantSlug) {
         String slug = tenantSlug != null && !tenantSlug.isBlank()
                 ? tenantSlug.trim().toLowerCase()

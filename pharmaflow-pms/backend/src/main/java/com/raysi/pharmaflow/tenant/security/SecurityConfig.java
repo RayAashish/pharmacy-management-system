@@ -42,9 +42,11 @@ public class SecurityConfig {
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/v1/health").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/public/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/settings/public", "/api/v1/tenant/settings/public").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/terminals/public").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/tenant/logo/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/platform/auth/login-step1", "/api/v1/platform/auth/login-step2").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/login", "/api/v1/auth/verify-credentials").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/send-registration-otp", "/api/v1/auth/verify-registration-otp").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/forgot-password/**").permitAll()

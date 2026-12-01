@@ -1105,12 +1105,22 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
+            let is_admin_control = app.config().identifier.ends_with(".admin")
+                || app.package_info().name == "PharmaFlow Control";
             let app_data_dir = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("./pharmaflow-data"));
             let _ = fs::create_dir_all(&app_data_dir);
-            let config = load_config(&app_data_dir.join("desktop-config.json"));
+            let mut config = load_config(&app_data_dir.join("desktop-config.json"));
+            if is_admin_control {
+                config.mode = DesktopConnectionMode::Client;
+                if config.client_server_url.trim().is_empty()
+                    || config.client_server_url == "http://192.168.1.10:8080"
+                {
+                    config.client_server_url = "http://127.0.0.1:8080".to_string();
+                }
+            }
             let initial_url = match config.mode {
                 DesktopConnectionMode::Standalone => {
                     format!("http://127.0.0.1:{}", config.preferred_port)
@@ -1128,12 +1138,16 @@ pub fn run() {
                     DesktopConnectionMode::Standalone => "STARTING".to_string(),
                     DesktopConnectionMode::Client => "READY".to_string(),
                 },
-                message: match config.mode {
-                    DesktopConnectionMode::Standalone => {
-                        "Starting bundled Java 25 server & local PostgreSQL...".to_string()
-                    }
-                    DesktopConnectionMode::Client => {
-                        format!("LAN Client Terminal -> {initial_url}")
+                message: if is_admin_control {
+                    format!("PharmaFlow Control -> {initial_url}")
+                } else {
+                    match config.mode {
+                        DesktopConnectionMode::Standalone => {
+                            "Starting bundled Java 25 server & local PostgreSQL...".to_string()
+                        }
+                        DesktopConnectionMode::Client => {
+                            format!("LAN Client Terminal -> {initial_url}")
+                        }
                     }
                 },
                 java_binary: None,
@@ -1151,30 +1165,54 @@ pub fn run() {
             let menu = build_app_menu(app.handle())?;
             app.set_menu(menu)?;
 
-            let tray_status_label = match config.mode {
-                DesktopConnectionMode::Standalone => "PharmaFlow — Starting...".to_string(),
-                DesktopConnectionMode::Client => format!("PharmaFlow — Client ({initial_url})"),
+            let tray_status_label = if is_admin_control {
+                "PharmaFlow Control — Console".to_string()
+            } else {
+                match config.mode {
+                    DesktopConnectionMode::Standalone => "PharmaFlow — Starting...".to_string(),
+                    DesktopConnectionMode::Client => format!("PharmaFlow — Client ({initial_url})"),
+                }
             };
             let status_item = MenuItem::with_id(app, "tray_status", tray_status_label, false, None::<&str>)?;
-            let open_pos_item = MenuItem::with_id(app, "open_pos", "Open POS Window", true, None::<&str>)?;
-            let backup_now_item = MenuItem::with_id(app, "backup_now", "Trigger Backup Now", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit PharmaFlow", true, None::<&str>)?;
-
-            let tray_menu = Menu::with_items(
+            let open_pos_item = MenuItem::with_id(
                 app,
-                &[
-                    &status_item,
-                    &PredefinedMenuItem::separator(app)?,
-                    &open_pos_item,
-                    &backup_now_item,
-                    &PredefinedMenuItem::separator(app)?,
-                    &quit_item,
-                ],
+                "open_pos",
+                if is_admin_control { "Open Control Window" } else { "Open POS Window" },
+                true,
+                None::<&str>,
             )?;
+            let backup_now_item = MenuItem::with_id(app, "backup_now", "Trigger Backup Now", true, None::<&str>)?;
+            let quit_label = if is_admin_control { "Quit PharmaFlow Control" } else { "Quit PharmaFlow" };
+            let quit_item = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
+
+            let tray_menu = if is_admin_control {
+                Menu::with_items(
+                    app,
+                    &[
+                        &status_item,
+                        &PredefinedMenuItem::separator(app)?,
+                        &open_pos_item,
+                        &PredefinedMenuItem::separator(app)?,
+                        &quit_item,
+                    ],
+                )?
+            } else {
+                Menu::with_items(
+                    app,
+                    &[
+                        &status_item,
+                        &PredefinedMenuItem::separator(app)?,
+                        &open_pos_item,
+                        &backup_now_item,
+                        &PredefinedMenuItem::separator(app)?,
+                        &quit_item,
+                    ],
+                )?
+            };
 
             let mut tray_builder = TrayIconBuilder::with_id("pharmaflow-tray")
                 .menu(&tray_menu)
-                .tooltip("PharmaFlow Desktop")
+                .tooltip(if is_admin_control { "PharmaFlow Control" } else { "PharmaFlow Desktop" })
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open_pos" => {

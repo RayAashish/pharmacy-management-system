@@ -2,7 +2,6 @@ import React from 'react';
 import {
   Activity,
   Banknote,
-  Building2,
   ClipboardList,
   Lock,
   LogOut,
@@ -34,8 +33,7 @@ export type AppView =
   | 'sales'
   | 'customers'
   | 'insights'
-  | 'settings'
-  | 'platform';
+  | 'settings';
 
 interface TopBarProps {
   activeView: AppView;
@@ -80,7 +78,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenProfileSecurity,
   onLogout,
 }) => {
-  const isSuperAdmin = user.role === 'SUPER_ADMIN';
   const currency = storeSettings.currencySymbol || '$';
 
   const navItems: Array<{
@@ -89,9 +86,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     compactLabel: string;
     icon: React.ReactNode;
     adminOnly?: boolean;
-    superAdminOnly?: boolean;
   }> = [
-    { id: 'platform', label: 'Platform SaaS', compactLabel: 'Platform', icon: <Building2 className="w-3.5 h-3.5" />, superAdminOnly: true },
     { id: 'pos', label: 'POS Billing', compactLabel: 'POS', icon: <Receipt className="w-3.5 h-3.5" /> },
     { id: 'purchases', label: 'Purchases & Debit', compactLabel: 'Purchases', icon: <Truck className="w-3.5 h-3.5" /> },
     { id: 'inventory', label: 'Inventory', compactLabel: 'Inventory', icon: <Package className="w-3.5 h-3.5" /> },
@@ -101,26 +96,20 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'settings', label: 'Store & Backups', compactLabel: 'Settings', icon: <Settings className="w-3.5 h-3.5" />, adminOnly: true },
   ];
 
-  const visibleNavItems = navItems.filter((item) => {
-    if (isSuperAdmin) return Boolean(item.superAdminOnly);
-    if (item.superAdminOnly) return false;
-    return !item.adminOnly || user.role === 'ADMIN';
-  });
+  const visibleNavItems = navItems.filter((item) => !item.adminOnly || user.role === 'ADMIN');
 
   const dbUp = health?.database === 'UP';
   const backupHealthy = backupOverview?.latestBackup?.status === 'COMPLETED';
   const healthDotColor = !dbUp
     ? 'bg-[#B91C1C]'
-    : isSuperAdmin || backupHealthy
+    : backupHealthy
       ? 'bg-[#047857]'
       : 'bg-[#B45309]';
   const healthLabel = !dbUp
     ? 'DB Offline'
-    : isSuperAdmin
-      ? 'Platform DB Online'
-      : backupHealthy
-        ? 'DB & Backup OK'
-        : 'DB Online · Snapshot Pending';
+    : backupHealthy
+      ? 'DB & Backup OK'
+      : 'DB Online · Snapshot Pending';
 
   const activeTerminals = terminals.filter((t) => t.active);
   const openShift = shiftStatus?.hasOpenShift ? shiftStatus.activeShift : null;
@@ -131,18 +120,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Left: Brand + Store Name */}
         <div className="flex items-center gap-2 min-w-0 shrink-0">
           <StoreLogo
-            logoUrl={isSuperAdmin ? '/logo.svg' : storeSettings.logoUrl}
+            logoUrl={storeSettings.logoUrl}
             storeName={storeSettings.storeName}
             size={24}
           />
           <div className="leading-tight min-w-0">
             <div className="text-xs xl:text-sm font-semibold text-[#0F172A] truncate max-w-[92px] xl:max-w-[140px]">
-              {isSuperAdmin ? 'PharmaFlow SaaS Console' : storeSettings.storeName}
+              {storeSettings.storeName}
             </div>
             <div className="hidden 2xl:block text-[10px] text-[#64748B] tracking-wide uppercase">
-              {isSuperAdmin
-                ? 'MULTI-TENANT PLATFORM CONTROL'
-                : `@${storeSettings.tenantSlug} · FY ${storeSettings.fiscalYearCode} · ${storeSettings.receiptPaperSize}`}
+              @{storeSettings.tenantSlug} · FY {storeSettings.fiscalYearCode} · {storeSettings.receiptPaperSize}
             </div>
           </div>
         </div>
@@ -221,85 +208,61 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
 
           {/* Shift / Z-Report Trigger */}
-          {!isSuperAdmin && (
-            <button
-              type="button"
-              onClick={onOpenShiftModal}
-              title="Open/Close Counter Cash Shift & Z-Report"
-              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer ${
-                openShift
+          <button
+            type="button"
+            onClick={onOpenShiftModal}
+            title="Open/Close Counter Cash Shift & Z-Report"
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+              openShift
+                ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+            }`}
+          >
+            <Banknote className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline font-mono-num">
+              {openShift ? `Drawer ${currency}${openShift.expectedCash.toFixed(0)}` : 'Open Shift'}
+            </span>
+          </button>
+
+          {/* Active Terminal Selector + Live Sync Pulse */}
+          <div className="inline-flex items-center gap-1.5">
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-white text-xs">
+              <Monitor className="w-3.5 h-3.5 text-[#0F766E]" />
+              <select
+                aria-label="Active Terminal"
+                value={terminalCode}
+                onChange={(e) => {
+                  const chosen = activeTerminals.find((t) => t.code === e.target.value);
+                  if (chosen) onSwitchTerminal(chosen);
+                }}
+                className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer max-w-[92px] xl:max-w-[125px]"
+              >
+                {activeTerminals.map((t) => (
+                  <option key={t.id} value={t.code}>
+                    {t.displayName || t.name}
+                  </option>
+                ))}
+                {!activeTerminals.some((t) => t.code === terminalCode) && (
+                  <option value={terminalCode}>{terminalCode}</option>
+                )}
+              </select>
+            </div>
+            <span
+              title={realtimeConnected ? 'Real-Time Multi-Counter Sync Active' : 'Real-Time Sync Reconnecting'}
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded border text-[10px] font-medium whitespace-nowrap ${
+                realtimeConnected
                   ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
                   : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
               }`}
             >
-              <Banknote className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline font-mono-num">
-                {openShift ? `Drawer ${currency}${openShift.expectedCash.toFixed(0)}` : 'Open Shift'}
-              </span>
-            </button>
-          )}
-
-          {/* Active Terminal Selector + Live Sync Pulse */}
-          {isSuperAdmin ? (
-            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#0F766E]">
-              <Monitor className="w-3.5 h-3.5" />
-              <span>Platform-Console</span>
               <span
-                title={realtimeConnected ? 'Real-Time Multi-Counter Sync Active' : 'Real-Time Sync Reconnecting'}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
-                  realtimeConnected
-                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                className={`w-1.5 h-1.5 rounded-full ${
+                  realtimeConnected ? 'bg-[#10B981] animate-pulse' : 'bg-[#F59E0B] animate-pulse'
                 }`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    realtimeConnected ? 'bg-[#10B981] animate-pulse' : 'bg-[#F59E0B] animate-pulse'
-                  }`}
-                />
-                <span className="hidden xl:inline">{realtimeConnected ? 'Live Sync' : 'Syncing'}</span>
-              </span>
-            </div>
-          ) : (
-            <div className="inline-flex items-center gap-1.5">
-              <div className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-white text-xs">
-                <Monitor className="w-3.5 h-3.5 text-[#0F766E]" />
-                <select
-                  aria-label="Active Terminal"
-                  value={terminalCode}
-                  onChange={(e) => {
-                    const chosen = activeTerminals.find((t) => t.code === e.target.value);
-                    if (chosen) onSwitchTerminal(chosen);
-                  }}
-                  className="bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none cursor-pointer max-w-[92px] xl:max-w-[125px]"
-                >
-                  {activeTerminals.map((t) => (
-                    <option key={t.id} value={t.code}>
-                      {t.displayName || t.name}
-                    </option>
-                  ))}
-                  {!activeTerminals.some((t) => t.code === terminalCode) && (
-                    <option value={terminalCode}>{terminalCode}</option>
-                  )}
-                </select>
-              </div>
-              <span
-                title={realtimeConnected ? 'Real-Time Multi-Counter Sync Active' : 'Real-Time Sync Reconnecting'}
-                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded border text-[10px] font-medium whitespace-nowrap ${
-                  realtimeConnected
-                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
-                }`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    realtimeConnected ? 'bg-[#10B981] animate-pulse' : 'bg-[#F59E0B] animate-pulse'
-                  }`}
-                />
-                <span className="hidden xl:inline">{realtimeConnected ? 'Live Sync' : 'Syncing'}</span>
-              </span>
-            </div>
-          )}
+              />
+              <span className="hidden xl:inline">{realtimeConnected ? 'Live Sync' : 'Syncing'}</span>
+            </span>
+          </div>
 
           {/* User Badge + My Profile Security + Logout */}
           <div className="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">

@@ -18,7 +18,8 @@ public class EmailVerificationOtp {
     public enum OtpPurpose {
         REGISTRATION,
         ADMIN_SECURITY_CHANGE,
-        ADMIN_RECOVERY
+        ADMIN_RECOVERY,
+        PLATFORM_2FA_LOGIN
     }
 
     @Id

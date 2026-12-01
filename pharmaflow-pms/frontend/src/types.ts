@@ -93,6 +93,37 @@ export interface PublicStoreProfileDto {
   currencySymbol: string;
 }
 
+export interface PublicTerminalOptionDto {
+  id: number;
+  code: string;
+  name: string;
+  displayName: string;
+  terminalType: TerminalType;
+  receiptPaperSize: PaperSize | null;
+  active: boolean;
+}
+
+export interface WorkspaceBrandingDto {
+  tenantId: string;
+  tenantSlug: string;
+  pharmacyDisplayName: string;
+  storeName: string;
+  tagline: string;
+  logoUrl: string;
+  calendarMode: CalendarMode;
+  currencySymbol: string;
+  defaultTerminalCode: string;
+  activeTerminals: PublicTerminalOptionDto[];
+}
+
+export interface PlatformLoginStep1Response {
+  challengeId: string;
+  maskedEmail: string;
+  expiresInSeconds: number;
+  cooldownSeconds: number;
+  message: string;
+}
+
 export interface StoreSettingsDto {
   tenantId: string;
   tenantSlug: string;

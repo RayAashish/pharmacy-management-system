@@ -389,4 +389,45 @@ public final class TenantDtos {
             boolean aiScannerEnabled,
             boolean multiCloudBackupEnabled
     ) {}
+
+    public record PublicTerminalOptionDto(
+            Long id,
+            String code,
+            String name,
+            String displayName,
+            TerminalType terminalType,
+            PaperSize receiptPaperSize,
+            boolean active
+    ) {}
+
+    public record WorkspaceBrandingDto(
+            UUID tenantId,
+            String tenantSlug,
+            String pharmacyDisplayName,
+            String storeName,
+            String tagline,
+            String logoUrl,
+            CalendarMode calendarMode,
+            String currencySymbol,
+            String defaultTerminalCode,
+            List<PublicTerminalOptionDto> activeTerminals
+    ) {}
+
+    public record PlatformLoginStep1Request(
+            @NotBlank @Size(max = 160) String identifier,
+            @NotBlank @Size(max = 200) String password
+    ) {}
+
+    public record PlatformLoginStep1Response(
+            UUID challengeId,
+            String maskedEmail,
+            int expiresInSeconds,
+            int cooldownSeconds,
+            String message
+    ) {}
+
+    public record PlatformLoginStep2Request(
+            @NotNull UUID challengeId,
+            @NotBlank @Size(min = 6, max = 6) String otp
+    ) {}
 }

@@ -64,6 +64,8 @@ import {
   UsernameCheckResponse,
   SendOtpResponse,
   VerifyOtpResponse,
+  WorkspaceBrandingDto,
+  PlatformLoginStep1Response,
   AiScannerSettingsDto,
   AiScannerTestResponse,
   ScannerStatusDto,
@@ -127,6 +129,58 @@ export const pharmaApi = {
     apiClient.get<TerminalDto[]>(
       `/api/v1/terminals/public${tenantSlug ? `?tenantSlug=${encodeURIComponent(tenantSlug)}` : ''}`
     ),
+
+  getWorkspaceBranding: (tenantSlug: string) =>
+    apiClient.get<WorkspaceBrandingDto>(
+      `/api/v1/public/workspace-branding/${encodeURIComponent(tenantSlug.trim().toLowerCase())}`
+    ),
+
+  probeServerWorkspace: async (rawServerUrl: string, preferredSlug?: string): Promise<{
+    serverUrl: string;
+    health: HealthResponse;
+    branding: WorkspaceBrandingDto;
+  }> => {
+    const cleanUrl = rawServerUrl.trim().replace(/\/+$/, '');
+    const normalized = /^https?:\/\//i.test(cleanUrl) ? cleanUrl : `http://${cleanUrl}`;
+    const healthRes = await fetch(`${normalized}/api/v1/health`, { method: 'GET', cache: 'no-store' });
+    if (!healthRes.ok) {
+      throw new Error(`Host server health check returned HTTP ${healthRes.status}`);
+    }
+    const health = (await healthRes.json()) as HealthResponse;
+    let resolvedSlug = (preferredSlug ?? '').trim().toLowerCase();
+    if (!resolvedSlug) {
+      const pubRes = await fetch(`${normalized}/api/v1/settings/public`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!pubRes.ok) {
+        throw new Error(`Unable to read host store profile (HTTP ${pubRes.status})`);
+      }
+      const pubProfile = (await pubRes.json()) as PublicStoreProfileDto;
+      resolvedSlug = pubProfile.tenantSlug;
+    }
+    const brandRes = await fetch(
+      `${normalized}/api/v1/public/workspace-branding/${encodeURIComponent(resolvedSlug)}`,
+      { method: 'GET', cache: 'no-store' }
+    );
+    if (!brandRes.ok) {
+      throw new Error(`Workspace '${resolvedSlug}' branding lookup failed (HTTP ${brandRes.status})`);
+    }
+    const branding = (await brandRes.json()) as WorkspaceBrandingDto;
+    return { serverUrl: normalized, health, branding };
+  },
+
+  platformLoginStep1: (identifier: string, password: string) =>
+    apiClient.post<PlatformLoginStep1Response>('/api/v1/platform/auth/login-step1', {
+      identifier,
+      password,
+    }),
+
+  platformLoginStep2: (challengeId: string, otp: string) =>
+    apiClient.post<LoginResponse>('/api/v1/platform/auth/login-step2', {
+      challengeId,
+      otp,
+    }),
 
   login: (payload: {
     username: string;

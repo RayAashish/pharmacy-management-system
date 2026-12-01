@@ -155,7 +155,7 @@ public class TenantRealtimeEventHub {
                  STAFF_PASSWORD_RESET_BY_ADMIN, PASSWORD_CHANGED, ADMIN_CREDENTIAL_RECOVERY -> List.of("SETTINGS", "PLATFORM");
             case BACKUP_CREATED, BACKUP_RESTORED -> List.of("BACKUPS", "SETTINGS", "POS", "INVENTORY", "PLATFORM");
             case TENANT_SUSPENDED, TENANT_ACTIVATED, TIER_CHANGED, QUOTA_UPDATED,
-                 PLATFORM_OTP_DISPATCHED -> List.of("PLATFORM");
+                 PLATFORM_OTP_DISPATCHED, PLATFORM_2FA_LOGIN -> List.of("PLATFORM");
         };
 
         String eventType = switch (event.actionType()) {

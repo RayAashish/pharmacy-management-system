@@ -548,6 +548,10 @@ public class AuthService {
         return pin;
     }
 
+    public TenantDtos.LoginResponse issuePlatformLoginResponse(UserAccount user, Tenant tenant) {
+        return issueLoginResponse(user, tenant, "Platform-Console");
+    }
+
     private TenantDtos.LoginResponse issueLoginResponse(UserAccount user, Tenant tenant, String terminalCode) {
         Long userId = user.getId() != null ? user.getId() : 0L;
         AuthenticatedUser principal = new AuthenticatedUser(

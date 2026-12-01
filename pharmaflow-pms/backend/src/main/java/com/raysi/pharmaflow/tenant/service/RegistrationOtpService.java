@@ -21,6 +21,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -178,6 +179,96 @@ public class RegistrationOtpService {
         );
     }
 
+    @Transactional
+    public PlatformChallengeIssued sendPlatform2faChallenge(Long targetUserId, String rawEmail) {
+        String email = normalizeEmail(rawEmail);
+        if (email.isBlank()) {
+            throw new BusinessRuleException("EMAIL_REQUIRED", "Super-Admin account must have a configured Gmail address for 2FA.");
+        }
+        Instant now = Instant.now();
+        long hourlyCount = otpRepository.countByEmailIgnoreCaseAndPurposeAndCreatedAtAfter(
+                email,
+                OtpPurpose.PLATFORM_2FA_LOGIN,
+                now.minus(1, ChronoUnit.HOURS)
+        );
+        if (hourlyCount >= 15) {
+            throw new ApiException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "OTP_RATE_LIMIT",
+                    "Too many Super-Admin 2FA challenges requested. Try again later."
+            );
+        }
+        if (!mailProperties.isEnabled()) {
+            throw new BusinessRuleException(
+                    "SMTP_NOT_CONFIGURED",
+                    "SMTP email verification is disabled. Set MAIL_ENABLED=true and SMTP credentials in .env."
+            );
+        }
+
+        String otpCode = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
+        UUID challengeId = UUID.randomUUID();
+        EmailVerificationOtp entity = new EmailVerificationOtp();
+        entity.setId(challengeId);
+        entity.setPurpose(OtpPurpose.PLATFORM_2FA_LOGIN);
+        entity.setTargetUserId(targetUserId);
+        entity.setEmail(email);
+        entity.setOtpHash(passwordEncoder.encode(otpCode));
+        entity.setExpiresAt(now.plus(5, ChronoUnit.MINUTES));
+        entity.setAttempts(0);
+        entity.setVerified(false);
+        entity.setVerificationToken(null);
+        entity.setCreatedAt(now);
+        otpRepository.saveAndFlush(entity);
+
+        dispatchOtpEmail(
+                email,
+                otpCode,
+                "Super-Admin 2-Factor Security Code",
+                "complete sign-in to the PharmaFlow Enterprise Control Plane"
+        );
+
+        return new PlatformChallengeIssued(
+                challengeId,
+                maskEmail(email),
+                300,
+                RESEND_COOLDOWN_SECONDS,
+                "6-digit security code sent to " + maskEmail(email)
+        );
+    }
+
+    public Long verifyPlatform2faChallenge(UUID challengeId, String rawOtp) {
+        String otp = rawOtp == null ? "" : rawOtp.trim();
+        Instant now = Instant.now();
+
+        EmailVerificationOtp row = otpRepository.findById(challengeId)
+                .filter(e -> e.getPurpose() == OtpPurpose.PLATFORM_2FA_LOGIN)
+                .orElseThrow(() -> new BusinessRuleException(
+                        "CHALLENGE_NOT_FOUND",
+                        "2FA verification challenge not found or expired. Restart sign-in."
+                ));
+
+        if (row.isVerified()) {
+            throw new BusinessRuleException(
+                    "CHALLENGE_ALREADY_USED",
+                    "This 2FA challenge has already been redeemed. Please sign in again."
+            );
+        }
+        if (row.getExpiresAt().isBefore(now)) {
+            throw new BusinessRuleException(
+                    "OTP_EXPIRED",
+                    "2FA security code expired after 5 minutes. Sign in again to request a fresh code."
+            );
+        }
+        verifyRawOtpOrIncrementAttempt(row, otp);
+
+        transactionTemplate.executeWithoutResult(status -> {
+            EmailVerificationOtp locked = otpRepository.findById(row.getId()).orElse(row);
+            locked.setVerified(true);
+            otpRepository.saveAndFlush(locked);
+        });
+        return row.getTargetUserId();
+    }
+
     public TenantDtos.VerifyOtpResponse verifyRegistrationOtp(String rawEmail, String rawOtp) {
         return verifyOtpForPurpose(rawEmail, rawOtp, OtpPurpose.REGISTRATION);
     }
@@ -204,28 +295,7 @@ public class RegistrationOtpService {
             );
         }
 
-        if (row.getAttempts() >= MAX_VERIFY_ATTEMPTS) {
-            throw new ApiException(
-                    HttpStatus.TOO_MANY_REQUESTS,
-                    "OTP_MAX_ATTEMPTS",
-                    "Maximum verification attempts (5) exceeded. Request a fresh code."
-            );
-        }
-
-        if (!passwordEncoder.matches(otp, row.getOtpHash())) {
-            Integer currentAttemptsObj = transactionTemplate.execute(status -> {
-                EmailVerificationOtp locked = otpRepository.findById(row.getId()).orElse(row);
-                locked.setAttempts(locked.getAttempts() + 1);
-                otpRepository.saveAndFlush(locked);
-                return locked.getAttempts();
-            });
-            int currentAttempts = currentAttemptsObj != null ? currentAttemptsObj : (row.getAttempts() + 1);
-            int remaining = Math.max(0, MAX_VERIFY_ATTEMPTS - currentAttempts);
-            throw new BusinessRuleException(
-                    "INVALID_OTP",
-                    "Incorrect 6-digit code. " + remaining + " attempt(s) remaining."
-            );
-        }
+        verifyRawOtpOrIncrementAttempt(row, otp);
 
         Instant tokenExpiry = now.plus(TOKEN_EXPIRY_MINUTES, ChronoUnit.MINUTES);
         String token = createSignedToken(row.getId(), tokenExpiry.getEpochSecond());
@@ -240,6 +310,41 @@ public class RegistrationOtpService {
 
         return new TenantDtos.VerifyOtpResponse(true, email, token, tokenExpiry);
     }
+
+    private void verifyRawOtpOrIncrementAttempt(EmailVerificationOtp row, String otp) {
+        if (row.getAttempts() >= MAX_VERIFY_ATTEMPTS) {
+            throw new ApiException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "OTP_MAX_ATTEMPTS",
+                    "Maximum verification attempts (5) exceeded. Request a fresh code."
+            );
+        }
+
+        if (!passwordEncoder.matches(otp, row.getOtpHash())) {
+            TransactionTemplate requiresNewTx = new TransactionTemplate(transactionTemplate.getTransactionManager());
+            requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            Integer currentAttemptsObj = requiresNewTx.execute(status -> {
+                EmailVerificationOtp locked = otpRepository.findById(row.getId()).orElse(row);
+                locked.setAttempts(locked.getAttempts() + 1);
+                otpRepository.saveAndFlush(locked);
+                return locked.getAttempts();
+            });
+            int currentAttempts = currentAttemptsObj != null ? currentAttemptsObj : (row.getAttempts() + 1);
+            int remaining = Math.max(0, MAX_VERIFY_ATTEMPTS - currentAttempts);
+            throw new BusinessRuleException(
+                    "INVALID_OTP",
+                    "Incorrect 6-digit code. " + remaining + " attempt(s) remaining."
+            );
+        }
+    }
+
+    public record PlatformChallengeIssued(
+            UUID challengeId,
+            String maskedEmail,
+            int expiresInSeconds,
+            int cooldownSeconds,
+            String message
+    ) {}
 
     public void verifyAndConsumeDirectOtp(String rawEmail, String rawOtp, OtpPurpose purpose) {
         TenantDtos.VerifyOtpResponse verified = verifyOtpForPurpose(rawEmail, rawOtp, purpose);

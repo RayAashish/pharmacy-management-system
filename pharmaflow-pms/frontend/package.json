@@ -6,10 +6,13 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:admin": "VITE_APP_TARGET=admin tsc -b && VITE_APP_TARGET=admin vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "tauri:build": "VITE_APP_TARGET=pharmacy tauri build --target universal-apple-darwin",
+    "tauri:build:admin": "bash ../scripts/build-admin-macos.sh",
     "prepare:runtime": "bash ../scripts/prepare-macos-runtime.sh",
-    "build:macos": "pnpm prepare:runtime && tauri build --target universal-apple-darwin"
+    "build:macos": "pnpm prepare:runtime && VITE_APP_TARGET=pharmacy tauri build --target universal-apple-darwin"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

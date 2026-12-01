@@ -65,6 +65,7 @@ export const STORAGE_KEYS = {
   TERMINAL_CODE: 'terminal_code',
   TERMINAL_ID: 'terminal_id',
   STORE_SETTINGS: 'store_settings',
+  BOUND_WORKSPACE: 'pharmaflow_bound_workspace',
   API_BASE_URL: 'api_base_url',
   PENDING_PEER_SYNC_URL: 'pending_peer_sync_url',
   LAST_LAN_PEER_URL: 'last_lan_peer_url',

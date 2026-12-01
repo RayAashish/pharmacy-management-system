@@ -46,6 +46,7 @@ public record AuditLogEvent(
         TENANT_ACTIVATED,
         TIER_CHANGED,
         QUOTA_UPDATED,
-        PLATFORM_OTP_DISPATCHED
+        PLATFORM_OTP_DISPATCHED,
+        PLATFORM_2FA_LOGIN
     }
 }

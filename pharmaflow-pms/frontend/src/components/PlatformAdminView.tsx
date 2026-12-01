@@ -455,7 +455,85 @@ export const PlatformAdminView: React.FC = () => {
             selectedTenantId ? 'xl:col-span-7' : 'xl:col-span-12'
           } bg-white border border-[#E2E8F0] rounded-lg overflow-hidden`}
         >
-          <div className="overflow-x-auto">
+          {/* Mobile-First PWA Cards (< md) */}
+          <div className="md:hidden divide-y divide-[#E2E8F0] text-xs">
+            {filteredTenants.map((tenant) => {
+              const isSelected = selectedTenantId === tenant.id;
+              return (
+                <div
+                  key={tenant.id}
+                  onClick={() => void loadTenantDetail(tenant.id)}
+                  className={`p-3.5 space-y-2 cursor-pointer transition-colors ${
+                    isSelected ? 'bg-[#F0FDFA]' : 'hover:bg-[#F8FAFC]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-[#0F172A] truncate">
+                        {tenant.pharmacyName}
+                      </div>
+                      <div className="text-[11px] font-mono-num text-[#0F766E]">
+                        @{tenant.tenantSlug}
+                      </div>
+                      <div className="text-[11px] text-[#64748B] truncate">{tenant.email}</div>
+                    </div>
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                        tenant.status === 'ACTIVE'
+                          ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                          : tenant.status === 'TRIAL'
+                            ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                            : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                      }`}
+                    >
+                      {tenant.status}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono-num text-[11px] text-[#334155]">
+                    <span className="px-1.5 py-0.5 rounded bg-[#F8FAFC] border border-[#CBD5E1] font-semibold">
+                      {tenant.subscriptionTier}
+                    </span>
+                    <span>
+                      Counters {tenant.terminalCount}/{tenant.maxTerminals}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Staff {tenant.userCount}/{tenant.maxStaffSeats}
+                    </span>
+                    <span>·</span>
+                    <span>Bills {tenant.invoiceCount}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] font-mono-num text-[#64748B]">
+                      {tenant.lastBackupAt
+                        ? `Backup ${tenant.lastBackupStatus ?? 'OK'} · ${formatShortDate(tenant.lastBackupAt)}`
+                        : 'No snapshot yet'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void loadTenantDetail(tenant.id);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[11px] font-medium cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3 h-3 text-[#0F766E]" />
+                      <span>Inspect</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {!loading && filteredTenants.length === 0 && (
+              <div className="px-4 py-8 text-center text-[#64748B]">
+                No pharmacy workspaces match your current filters.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] uppercase tracking-wider text-[#475569]">
                 <tr>
