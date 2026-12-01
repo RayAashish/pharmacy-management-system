@@ -471,7 +471,8 @@ public class PurchaseScannerService {
                         req.amountPaid(),
                         req.creditDays(),
                         req.dueDate(),
-                        req.paymentReference()
+                        req.paymentReference(),
+                        req.paymentSplits()
                 )
         );
 

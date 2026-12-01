@@ -116,6 +116,9 @@ public class ShiftServiceImpl implements ShiftService {
         String shiftNumber = "SHF-" + settings.fiscalYearCode() + "-" + String.format("%06d", seq);
 
         BigDecimal openingFloat = request.openingCashFloat().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal openingInrFloat = request.openingInrFloat() != null
+                ? request.openingInrFloat().setScale(2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         Instant now = Instant.now();
         String actor = SecurityUtils.currentUsername();
 
@@ -129,6 +132,8 @@ public class ShiftServiceImpl implements ShiftService {
         shift.setStatus("OPEN");
         shift.setOpeningCashFloat(openingFloat);
         shift.setExpectedCash(openingFloat);
+        shift.setOpeningInrFloat(openingInrFloat);
+        shift.setExpectedInrCash(openingInrFloat);
         shift.setNotes(request.notes() != null ? request.notes().trim() : "");
         shift.setOpenedAt(now);
 
@@ -166,6 +171,10 @@ public class ShiftServiceImpl implements ShiftService {
         ShiftMetrics metrics = computeMetrics(tenantId, shift, closedAt);
         BigDecimal counted = request.countedCash().setScale(2, RoundingMode.HALF_UP);
         BigDecimal variance = counted.subtract(metrics.expectedCash()).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal countedInr = request.countedInrCash() != null
+                ? request.countedInrCash().setScale(2, RoundingMode.HALF_UP)
+                : metrics.expectedInrCash();
+        BigDecimal inrVariance = countedInr.subtract(metrics.expectedInrCash()).setScale(2, RoundingMode.HALF_UP);
 
         shift.setStatus("CLOSED");
         shift.setClosedByUsername(actor);
@@ -179,6 +188,11 @@ public class ShiftServiceImpl implements ShiftService {
         shift.setExpectedCash(metrics.expectedCash());
         shift.setCountedCash(counted);
         shift.setCashVariance(variance);
+        shift.setInrCashReceivedTotal(metrics.inrCashReceived());
+        shift.setInrChangeReturnedTotal(metrics.inrChangeReturned());
+        shift.setExpectedInrCash(metrics.expectedInrCash());
+        shift.setCountedInrCash(countedInr);
+        shift.setInrCashVariance(inrVariance);
         if (request.notes() != null && !request.notes().isBlank()) {
             shift.setNotes(shift.getNotes().isBlank() ? request.notes().trim() : shift.getNotes() + " | Close: " + request.notes().trim());
         }
@@ -212,23 +226,45 @@ public class ShiftServiceImpl implements ShiftService {
         );
 
         BigDecimal cashSales = BigDecimal.ZERO;
+        BigDecimal nprCashDrawerDelta = BigDecimal.ZERO;
+        BigDecimal inrCashReceived = BigDecimal.ZERO;
+        BigDecimal inrChangeReturned = BigDecimal.ZERO;
         BigDecimal qrSales = BigDecimal.ZERO;
         BigDecimal cardSales = BigDecimal.ZERO;
         BigDecimal creditSales = BigDecimal.ZERO;
 
         for (SalesBill b : bills) {
-            BigDecimal billCashPaid = BigDecimal.ZERO;
+            BigDecimal billNprCashPaid = BigDecimal.ZERO;
+            BigDecimal billInrCashPaid = BigDecimal.ZERO;
+            BigDecimal billInrCashBaseEquiv = BigDecimal.ZERO;
             for (BillPayment p : b.getPayments()) {
                 switch (p.getPaymentMode()) {
-                    case CASH -> billCashPaid = billCashPaid.add(p.getAmount());
+                    case CASH -> {
+                        if ("INR".equalsIgnoreCase(p.getTenderCurrency())) {
+                            billInrCashPaid = billInrCashPaid.add(p.getTenderAmount());
+                            billInrCashBaseEquiv = billInrCashBaseEquiv.add(p.getAmount());
+                        } else {
+                            billNprCashPaid = billNprCashPaid.add(p.getAmount());
+                        }
+                    }
                     case QR_DIGITAL -> qrSales = qrSales.add(p.getAmount());
                     case CARD -> cardSales = cardSales.add(p.getAmount());
                     case CREDIT_ACCOUNT -> creditSales = creditSales.add(p.getAmount());
                 }
             }
-            // Subtract cash change returned to customer so expected cash matches net drawer cash
-            BigDecimal cashChange = b.getChangeAmount().min(billCashPaid);
-            cashSales = cashSales.add(billCashPaid.subtract(cashChange));
+            BigDecimal totalPhysicalCashBaseEquiv = billNprCashPaid.add(billInrCashBaseEquiv);
+            BigDecimal baseChangeCapped = b.getChangeAmount().min(totalPhysicalCashBaseEquiv);
+            cashSales = cashSales.add(totalPhysicalCashBaseEquiv.subtract(baseChangeCapped));
+
+            if ("INR".equalsIgnoreCase(b.getChangeGivenCurrency()) && b.getChangeGivenAmount().compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal inrChange = b.getChangeGivenAmount().min(billInrCashPaid);
+                inrCashReceived = inrCashReceived.add(billInrCashPaid);
+                inrChangeReturned = inrChangeReturned.add(inrChange);
+                nprCashDrawerDelta = nprCashDrawerDelta.add(billNprCashPaid);
+            } else {
+                inrCashReceived = inrCashReceived.add(billInrCashPaid);
+                nprCashDrawerDelta = nprCashDrawerDelta.add(billNprCashPaid.subtract(baseChangeCapped));
+            }
         }
 
         BigDecimal cashRefunds = salesReturnRepository.sumCashRefundsForTerminalBetween(
@@ -248,9 +284,13 @@ public class ShiftServiceImpl implements ShiftService {
         );
 
         BigDecimal expectedCash = shift.getOpeningCashFloat()
-                .add(cashSales)
+                .add(nprCashDrawerDelta)
                 .add(cashRepayments)
                 .subtract(cashRefunds)
+                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal expectedInrCash = shift.getOpeningInrFloat()
+                .add(inrCashReceived)
+                .subtract(inrChangeReturned)
                 .setScale(2, RoundingMode.HALF_UP);
 
         return new ShiftMetrics(
@@ -260,7 +300,10 @@ public class ShiftServiceImpl implements ShiftService {
                 creditSales.setScale(2, RoundingMode.HALF_UP),
                 cashRefunds.setScale(2, RoundingMode.HALF_UP),
                 cashRepayments.setScale(2, RoundingMode.HALF_UP),
-                expectedCash
+                expectedCash,
+                inrCashReceived.setScale(2, RoundingMode.HALF_UP),
+                inrChangeReturned.setScale(2, RoundingMode.HALF_UP),
+                expectedInrCash
         );
     }
 
@@ -291,7 +334,13 @@ public class ShiftServiceImpl implements ShiftService {
                 s.getNotes(),
                 s.getOpenedAt(),
                 s.getClosedAt(),
-                settings
+                settings,
+                s.getOpeningInrFloat(),
+                m.expectedInrCash(),
+                s.getCountedInrCash(),
+                s.getInrCashVariance(),
+                m.inrCashReceived(),
+                m.inrChangeReturned()
         );
     }
 
@@ -318,7 +367,13 @@ public class ShiftServiceImpl implements ShiftService {
                 s.getNotes(),
                 s.getOpenedAt(),
                 s.getClosedAt(),
-                settings
+                settings,
+                s.getOpeningInrFloat(),
+                s.getExpectedInrCash(),
+                s.getCountedInrCash(),
+                s.getInrCashVariance(),
+                s.getInrCashReceivedTotal(),
+                s.getInrChangeReturnedTotal()
         );
     }
 
@@ -329,6 +384,9 @@ public class ShiftServiceImpl implements ShiftService {
             BigDecimal creditSales,
             BigDecimal cashRefunds,
             BigDecimal cashRepayments,
-            BigDecimal expectedCash
+            BigDecimal expectedCash,
+            BigDecimal inrCashReceived,
+            BigDecimal inrChangeReturned,
+            BigDecimal expectedInrCash
     ) {}
 }

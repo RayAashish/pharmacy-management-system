@@ -147,7 +147,13 @@ public final class InsightsDtos {
             int refillsDueCount,
             BigDecimal totalDistributorPayables,
             BigDecimal payablesDueNext7Days,
-            BigDecimal totalCustomerReceivables
+            BigDecimal totalCustomerReceivables,
+            BigDecimal purchaseCashOutflow,
+            BigDecimal purchaseBankOutflow,
+            BigDecimal purchaseTotalPaidOutflow,
+            BigDecimal netOperatingCashInHand,
+            BigDecimal nprCashInDrawer,
+            BigDecimal inrCashInDrawer
     ) {
         public InsightsOverviewDto(
                 LocalDate fromDate,
@@ -188,7 +194,56 @@ public final class InsightsDtos {
                     netCashInHand, bankDigitalSettlement, paymentBreakdown, dailyTrend, peakHours,
                     highMarginOpportunities, expiryBuckets, totalCapitalAtExpiryRisk, topExpiringBatches,
                     deadStockItems, smartReorderItems, rateHikeAlerts, staffLeakage, refillsDueCount,
-                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, netCashInHand,
+                    netCashInHand, BigDecimal.ZERO);
+        }
+
+        public InsightsOverviewDto(
+                LocalDate fromDate,
+                LocalDate toDate,
+                String preset,
+                BigDecimal grossRevenue,
+                BigDecimal netRevenueExTax,
+                BigDecimal totalCogs,
+                BigDecimal grossProfit,
+                BigDecimal overallMarginPercent,
+                BigDecimal cashSalesNet,
+                BigDecimal cardSalesNet,
+                BigDecimal qrDigitalSalesNet,
+                BigDecimal creditIssued,
+                BigDecimal khataCashCollected,
+                BigDecimal khataDigitalCollected,
+                BigDecimal totalRefunds,
+                BigDecimal cashRefunds,
+                BigDecimal digitalRefunds,
+                BigDecimal netCashInHand,
+                BigDecimal bankDigitalSettlement,
+                List<PaymentBreakdownRowDto> paymentBreakdown,
+                List<DailyProfitTrendPointDto> dailyTrend,
+                List<PeakHourBucketDto> peakHours,
+                List<MarginOpportunityDto> highMarginOpportunities,
+                List<ExpiryRiskBucketDto> expiryBuckets,
+                BigDecimal totalCapitalAtExpiryRisk,
+                List<ExpiryRiskBatchDto> topExpiringBatches,
+                List<DeadStockItemDto> deadStockItems,
+                List<SmartReorderItemDto> smartReorderItems,
+                List<SupplierRateHikeDto> rateHikeAlerts,
+                List<StaffLeakageRowDto> staffLeakage,
+                int refillsDueCount,
+                BigDecimal totalDistributorPayables,
+                BigDecimal payablesDueNext7Days,
+                BigDecimal totalCustomerReceivables
+        ) {
+            this(fromDate, toDate, preset, grossRevenue, netRevenueExTax, totalCogs, grossProfit,
+                    overallMarginPercent, cashSalesNet, cardSalesNet, qrDigitalSalesNet, creditIssued,
+                    khataCashCollected, khataDigitalCollected, totalRefunds, cashRefunds, digitalRefunds,
+                    netCashInHand, bankDigitalSettlement, paymentBreakdown, dailyTrend, peakHours,
+                    highMarginOpportunities, expiryBuckets, totalCapitalAtExpiryRisk, topExpiringBatches,
+                    deadStockItems, smartReorderItems, rateHikeAlerts, staffLeakage, refillsDueCount,
+                    totalDistributorPayables, payablesDueNext7Days, totalCustomerReceivables,
+                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, netCashInHand,
+                    netCashInHand, BigDecimal.ZERO);
         }
     }
 }

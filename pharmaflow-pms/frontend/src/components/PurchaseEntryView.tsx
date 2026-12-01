@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Printer, RotateCcw, Save, Sparkles, Trash2, Truck, UserPlus, Wallet, X } from 'lucide-react';
+import { History, Pencil, Plus, Printer, RotateCcw, Save, Sparkles, Trash2, Truck, UserPlus, Wallet, X } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
 import { subscribeRealtime } from '../services/realtimeSync';
@@ -16,12 +16,14 @@ import {
   UserRole,
 } from '../types';
 import { AiInvoiceScannerWorkbench } from './AiInvoiceScannerWorkbench';
+import { EntityHistoryDrawer } from './EntityHistoryDrawer';
 import { MedicineCatalogFormFields, type MedicineFormValues } from './MedicineCatalogFormFields';
+import { addDaysIso } from './PurchasePaymentTermsBar';
 import {
-  PurchasePaymentTermsBar,
-  addDaysIso,
-  type PurchasePaymentTermsState,
-} from './PurchasePaymentTermsBar';
+  PurchaseSplitPaymentPanel,
+  serializeSplitRows,
+  type SplitPaymentDraftRow,
+} from './PurchaseSplitPaymentPanel';
 import { SupplierDebitNoteModal } from './SupplierDebitNoteModal';
 import { SupplierLedgerTab } from './SupplierLedgerTab';
 import { formatMoney, round2 } from '../utils/formatters';
@@ -74,7 +76,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   pendingPrnBatch,
   onClearPendingPrnBatch,
 }) => {
-  const currency = storeSettings.currencySymbol || '$';
+  const currency = storeSettings.currencySymbol || 'Rs';
   const canWrite = userRole === 'ADMIN' || userRole === 'PHARMACIST';
 
   const [tab, setTab] = useState<'receive' | 'ai-scan' | 'returns' | 'ledger'>('receive');
@@ -93,16 +95,18 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<PurchaseRowDraft[]>(() => [createEmptyRow()]);
-  const [paymentTerms, setPaymentTerms] = useState<PurchasePaymentTermsState>(() => {
-    const today = new Date().toISOString().slice(0, 10);
-    return {
-      paymentMode: 'CREDIT',
-      amountPaid: '0.00',
-      creditDays: 30,
-      dueDate: addDaysIso(today, 30),
-      paymentReference: '',
-    };
-  });
+  const [creditDays, setCreditDays] = useState(30);
+  const [paymentSplits, setPaymentSplits] = useState<SplitPaymentDraftRow[]>([]);
+
+  const [purchaseHistoryTarget, setPurchaseHistoryTarget] = useState<PurchaseInvoiceDto | null>(null);
+  const [editingPurchase, setEditingPurchase] = useState<PurchaseInvoiceDto | null>(null);
+  const [editInvNumber, setEditInvNumber] = useState('');
+  const [editInvDate, setEditInvDate] = useState('');
+  const [editCreditDays, setEditCreditDays] = useState(30);
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editReason, setEditReason] = useState('');
+  const [savingEditPurchase, setSavingEditPurchase] = useState(false);
 
   // Supplier Return (PRN) form state
   const [prnSupplierId, setPrnSupplierId] = useState<number | ''>('');
@@ -244,13 +248,8 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
 
   useEffect(() => {
     const sup = suppliers.find((s) => s.id === Number(supplierId));
-    const creditDays = sup?.defaultCreditDays ?? 30;
-    setPaymentTerms((prev) => ({
-      ...prev,
-      creditDays,
-      dueDate: addDaysIso(invoiceDate, creditDays),
-    }));
-  }, [supplierId, invoiceDate, suppliers]);
+    setCreditDays(sup?.defaultCreditDays ?? 30);
+  }, [supplierId, suppliers]);
 
   const handleSavePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -269,19 +268,33 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
       return;
     }
 
+    const serializedSplits = serializeSplitRows(paymentSplits);
+    const totalPaidNow = round2(serializedSplits.reduce((sum, s) => sum + s.amount, 0));
+    if (summary.grandTotal > 0 && totalPaidNow > summary.grandTotal + 0.01) {
+      setFeedback({ kind: 'error', text: 'Total upfront payment splits cannot exceed invoice grand total.' });
+      return;
+    }
+
     setSubmitting(true);
     setFeedback(null);
     try {
+      const dueDateIso = addDaysIso(invoiceDate, creditDays);
       const created = await pharmaApi.recordPurchase({
         supplierId: Number(supplierId),
         invoiceNumber: invoiceNumber.trim(),
         invoiceDate,
         notes: notes.trim(),
-        paymentMode: paymentTerms.paymentMode,
-        amountPaid: Number.parseFloat(paymentTerms.amountPaid) || 0,
-        creditDays: paymentTerms.creditDays,
-        dueDate: paymentTerms.dueDate,
-        paymentReference: paymentTerms.paymentReference.trim() || undefined,
+        paymentMode:
+          serializedSplits.length === 0
+            ? 'CREDIT'
+            : serializedSplits.length === 1
+              ? serializedSplits[0].paymentMode
+              : 'MIXED_SPLIT',
+        amountPaid: totalPaidNow,
+        creditDays,
+        dueDate: dueDateIso,
+        paymentReference: serializedSplits.find((s) => s.referenceNumber)?.referenceNumber ?? undefined,
+        paymentSplits: serializedSplits,
         items: validItems.map((r) => ({
           itemId: Number(r.itemId),
           batchNumber: r.batchNumber.trim().toUpperCase(),
@@ -299,7 +312,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
       setInvoiceNumber('');
       setNotes('');
       setRows([createEmptyRow()]);
-      setPaymentTerms((prev) => ({ ...prev, amountPaid: '0.00', paymentMode: 'CREDIT', paymentReference: '' }));
+      setPaymentSplits([]);
       await loadData();
     } catch (err) {
       setFeedback({
@@ -308,6 +321,46 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
       });
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const openEditPurchaseModal = (inv: PurchaseInvoiceDto) => {
+    setEditingPurchase(inv);
+    setEditInvNumber(inv.invoiceNumber);
+    setEditInvDate(inv.invoiceDate);
+    setEditCreditDays(inv.creditDays ?? 30);
+    setEditDueDate(inv.dueDate ?? addDaysIso(inv.invoiceDate, inv.creditDays ?? 30));
+    setEditNotes(inv.notes || '');
+    setEditReason('');
+  };
+
+  const handleSavePurchaseEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPurchase || !editInvNumber.trim()) return;
+    setSavingEditPurchase(true);
+    setFeedback(null);
+    try {
+      const updated = await pharmaApi.updatePurchaseMetadata(editingPurchase.id, {
+        invoiceNumber: editInvNumber.trim(),
+        invoiceDate: editInvDate,
+        creditDays: editCreditDays,
+        dueDate: editDueDate || null,
+        notes: editNotes.trim(),
+        reason: editReason.trim() || null,
+      });
+      setFeedback({
+        kind: 'success',
+        text: `Updated purchase invoice ${updated.invoiceNumber} (audit revision logged).`,
+      });
+      setEditingPurchase(null);
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to update purchase metadata',
+      });
+    } finally {
+      setSavingEditPurchase(false);
     }
   };
 
@@ -890,13 +943,19 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
           </table>
         </div>
 
-        <PurchasePaymentTermsBar
-          value={paymentTerms}
-          onChange={setPaymentTerms}
-          invoiceDate={invoiceDate}
-          grandTotal={summary.grandTotal}
-          currency={currency}
-        />
+        <div className="px-4 py-3 border-t border-[#E2E8F0]">
+          <PurchaseSplitPaymentPanel
+            title="Upfront Payment Splits & Wholesale Credit Terms"
+            totalAmount={summary.grandTotal}
+            currency={currency}
+            splits={paymentSplits}
+            onSplitsChange={setPaymentSplits}
+            allowCreditPresets
+            creditDays={creditDays}
+            onCreditDaysChange={setCreditDays}
+            invoiceDate={invoiceDate}
+          />
+        </div>
 
         <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
           <button
@@ -941,10 +1000,11 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
                 <th className="py-2 px-3">Invoice #</th>
                 <th className="py-2 px-3">Supplier</th>
                 <th className="py-2 px-3">Date / Due</th>
-                <th className="py-2 px-3">Payment Status</th>
+                <th className="py-2 px-3">Payment Status &amp; Splits</th>
                 <th className="py-2 px-3">Terminal / Staff</th>
                 <th className="py-2 px-3 text-right">Lines</th>
                 <th className="py-2 px-3 text-right">Due / Total</th>
+                <th className="py-2 px-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">
@@ -962,9 +1022,9 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
                         <span className="block text-[10px] text-[#64748B]">Due {inv.dueDate}</span>
                       )}
                     </td>
-                    <td className="py-2 px-3">
+                    <td className="py-2 px-3 space-y-1">
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                           inv.paymentStatus === 'PAID'
                             ? 'bg-[#DCFCE7] text-[#15803D]'
                             : inv.paymentStatus === 'PARTIAL_CREDIT'
@@ -974,6 +1034,19 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
                       >
                         {inv.paymentStatus || 'PAID'}
                       </span>
+                      {inv.paymentSplits && inv.paymentSplits.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {inv.paymentSplits.map((sp) => (
+                            <span
+                              key={sp.id}
+                              className="px-1.5 py-0.5 rounded bg-[#F1F5F9] border border-[#E2E8F0] text-[10px] font-mono-num text-[#334155]"
+                            >
+                              {sp.paymentMode}: {formatMoney(sp.amount, currency)}
+                              {sp.referenceNumber ? ` (${sp.referenceNumber})` : ''}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2 px-3 font-mono-num text-[#64748B]">
                       {inv.terminalCode} · {inv.enteredByUsername}
@@ -986,6 +1059,28 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
                         </span>
                       )}
                       {formatMoney(inv.totalAmount, currency)}
+                    </td>
+                    <td className="py-2 px-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        {canWrite && (
+                          <button
+                            type="button"
+                            onClick={() => openEditPurchaseModal(inv)}
+                            title="Edit invoice number / dates / notes"
+                            className="p-1 rounded border border-[#E2E8F0] hover:bg-[#F1F5F9] text-[#475569] cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setPurchaseHistoryTarget(inv)}
+                          title="View purchase audit history"
+                          className="p-1 rounded border border-[#E2E8F0] hover:bg-[#F0FDFA] text-[#0F766E] cursor-pointer"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -1480,6 +1575,129 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* Edit Purchase Metadata Modal */}
+      {editingPurchase && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-md overflow-hidden shadow-lg">
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Edit Purchase Invoice Metadata
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingPurchase(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4 text-[#64748B]" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSavePurchaseEdit(e)} className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                  Supplier Invoice Number *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editInvNumber}
+                  onChange={(e) => setEditInvNumber(e.target.value)}
+                  className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Invoice Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editInvDate}
+                    onChange={(e) => setEditInvDate(e.target.value)}
+                    className="w-full px-2 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Credit Days
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editCreditDays}
+                    onChange={(e) => {
+                      const d = Math.max(0, Number(e.target.value || 0));
+                      setEditCreditDays(d);
+                      if (editInvDate) setEditDueDate(addDaysIso(editInvDate, d));
+                    }}
+                    className="w-full px-2 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Due Date
+                  </label>
+                  <input
+                    type="date"
+                    value={editDueDate}
+                    onChange={(e) => setEditDueDate(e.target.value)}
+                    className="w-full px-2 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#334155] mb-1">Notes</label>
+                <textarea
+                  rows={2}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                  Audit Change Reason
+                </label>
+                <input
+                  type="text"
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  placeholder="e.g. Corrected supplier challan date"
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingPurchase(null)}
+                  className="px-3 py-1.5 border border-[#CBD5E1] rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEditPurchase}
+                  className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white rounded font-medium cursor-pointer"
+                >
+                  {savingEditPurchase ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {purchaseHistoryTarget && (
+        <EntityHistoryDrawer
+          isOpen
+          onClose={() => setPurchaseHistoryTarget(null)}
+          entityType="PURCHASE"
+          entityId={purchaseHistoryTarget.id}
+          title={`Purchase Audit · ${purchaseHistoryTarget.invoiceNumber}`}
+          subtitle={`${purchaseHistoryTarget.supplierName} · ${purchaseHistoryTarget.invoiceDate}`}
+        />
       )}
     </div>
   );

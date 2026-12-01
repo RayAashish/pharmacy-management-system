@@ -13,6 +13,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -52,6 +53,15 @@ public class PurchaseController {
         return inventoryService.createSupplier(request);
     }
 
+    @PutMapping("/suppliers/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
+    public InventoryDtos.SupplierDto updateSupplier(
+            @PathVariable Long id,
+            @Valid @RequestBody InventoryDtos.UpdateSupplierRequest request
+    ) {
+        return inventoryService.updateSupplier(id, request);
+    }
+
     @GetMapping("/suppliers/{id}/ledger")
     public InventoryDtos.SupplierLedgerPageDto getSupplierLedger(
             @PathVariable Long id,
@@ -85,6 +95,15 @@ public class PurchaseController {
             @Valid @RequestBody InventoryDtos.CreatePurchaseInvoiceRequest request
     ) {
         return inventoryService.recordPurchase(request);
+    }
+
+    @PutMapping("/purchases/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
+    public InventoryDtos.PurchaseInvoiceDto updatePurchaseMetadata(
+            @PathVariable Long id,
+            @Valid @RequestBody InventoryDtos.UpdatePurchaseMetadataRequest request
+    ) {
+        return inventoryService.updatePurchaseMetadata(id, request);
     }
 
     @GetMapping("/purchases/returns")

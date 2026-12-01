@@ -11,6 +11,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.UUID;
 
 @Entity
@@ -58,6 +59,12 @@ public class CustomerCreditPayment {
     @Column(name = "client_mutation_id", length = 120)
     private @Nullable String clientMutationId;
 
+    @Column(name = "settlement_group_id")
+    private @Nullable UUID settlementGroupId;
+
+    @Column(name = "cheque_date")
+    private @Nullable LocalDate chequeDate;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -90,4 +97,8 @@ public class CustomerCreditPayment {
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public @Nullable String getClientMutationId() { return clientMutationId; }
     public void setClientMutationId(@Nullable String clientMutationId) { this.clientMutationId = clientMutationId; }
+    public @Nullable UUID getSettlementGroupId() { return settlementGroupId; }
+    public void setSettlementGroupId(@Nullable UUID settlementGroupId) { this.settlementGroupId = settlementGroupId; }
+    public @Nullable LocalDate getChequeDate() { return chequeDate; }
+    public void setChequeDate(@Nullable LocalDate chequeDate) { this.chequeDate = chequeDate; }
 }

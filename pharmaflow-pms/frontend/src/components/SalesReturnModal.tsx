@@ -51,7 +51,7 @@ export const SalesReturnModal: React.FC<SalesReturnModalProps> = ({
   onClose,
   onCreated,
 }) => {
-  const currency = storeSettings.currencySymbol || '$';
+  const currency = storeSettings.currencySymbol || 'Rs';
 
   const [returnReason, setReturnReason] = useState<ReturnReason>('EXCESS_QUANTITY');
   const [refundMode, setRefundMode] = useState<RefundMode>('CASH');

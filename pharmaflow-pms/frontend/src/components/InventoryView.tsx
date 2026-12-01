@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  History,
   MessageCircle,
   Package,
   Plus,
@@ -17,6 +18,7 @@ import { pharmaApi } from '../services/pharmaApi';
 import { subscribeRealtime } from '../services/realtimeSync';
 import {
   AdjustmentType,
+  AuditEntityType,
   DosageForm,
   InventoryItemSummaryDto,
   MedicineItemDto,
@@ -27,6 +29,7 @@ import {
   UserRole,
 } from '../types';
 import { DistributorWhatsappModal, WhatsappOrderLine } from './DistributorWhatsappModal';
+import { EntityHistoryDrawer } from './EntityHistoryDrawer';
 import { MedicineCatalogFormFields, type MedicineFormValues } from './MedicineCatalogFormFields';
 import { formatMoney, formatScheduleBadge } from '../utils/formatters';
 
@@ -36,7 +39,7 @@ interface InventoryViewProps {
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, userRole }) => {
-  const currency = storeSettings.currencySymbol || '$';
+  const currency = storeSettings.currencySymbol || 'Rs';
   const canManage = userRole === 'ADMIN' || userRole === 'PHARMACIST';
 
   const [items, setItems] = useState<InventoryItemSummaryDto[]>([]);
@@ -58,6 +61,63 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
   const [adjType, setAdjType] = useState<AdjustmentType>('STOCK_COUNT_CORRECTION');
   const [adjDelta, setAdjDelta] = useState('-1');
   const [adjReason, setAdjReason] = useState('');
+
+  // Batch Edit Modal & Audit History Drawer
+  const [editBatchTarget, setEditBatchTarget] = useState<{
+    item: MedicineItemDto;
+    batch: StockBatchDto;
+  } | null>(null);
+  const [editBatchNum, setEditBatchNum] = useState('');
+  const [editBatchExp, setEditBatchExp] = useState('');
+  const [editBatchMrp, setEditBatchMrp] = useState('');
+  const [editBatchCost, setEditBatchCost] = useState('');
+  const [editBatchReason, setEditBatchReason] = useState('');
+  const [savingBatch, setSavingBatch] = useState(false);
+
+  const [historyDrawer, setHistoryDrawer] = useState<{
+    entityType: AuditEntityType;
+    entityId: number;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+
+  const openEditBatchModal = (item: MedicineItemDto, batch: StockBatchDto) => {
+    setEditBatchTarget({ item, batch });
+    setEditBatchNum(batch.batchNumber);
+    setEditBatchExp(batch.expiryDate);
+    setEditBatchMrp(String(batch.mrpPerPack));
+    setEditBatchCost(String(batch.purchaseRatePerPack));
+    setEditBatchReason('');
+  };
+
+  const handleSaveBatchEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editBatchTarget) return;
+    setSavingBatch(true);
+    setFeedback(null);
+    try {
+      const updated = await pharmaApi.updateBatch(editBatchTarget.batch.id, {
+        batchNumber: editBatchNum.trim().toUpperCase(),
+        expiryDate: editBatchExp,
+        mrpPerPack: Number.parseFloat(editBatchMrp) || 0,
+        purchaseRatePerPack: Number.parseFloat(editBatchCost) || 0,
+        reason: editBatchReason.trim() || null,
+      });
+      setFeedback({
+        kind: 'success',
+        text: `Updated batch ${updated.batchNumber} for ${editBatchTarget.item.brandName} (audit revision logged).`,
+      });
+      setEditBatchTarget(null);
+      await loadInventory();
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to update batch details',
+      });
+    } finally {
+      setSavingBatch(false);
+    }
+  };
 
   // Add/Edit Medicine Modal
   const [medModalItem, setMedModalItem] = useState<MedicineItemDto | 'NEW' | null>(null);
@@ -538,6 +598,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
                           >
                             {row.batches.length} Batches
                           </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHistoryDrawer({
+                                entityType: 'MEDICINE',
+                                entityId: row.item.id,
+                                title: `Medicine History · ${row.item.brandName}`,
+                                subtitle: `${row.item.sku} · ${row.item.genericSalt}`,
+                              })
+                            }
+                            title="View Medicine Audit History"
+                            className="p-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F0FDFA] text-[#0F766E] cursor-pointer"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </button>
                           {canManage && (
                             <button
                               type="button"
@@ -611,29 +686,57 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
                                         <td className="py-1.5 px-2 text-right font-mono-num text-[#64748B]">
                                           v{b.version}
                                         </td>
-                                        <td className="py-1.5 px-3 text-right">
-                                          {canManage && (
+                                        <td className="py-1.5 px-3 text-right whitespace-nowrap">
+                                          <div className="inline-flex items-center gap-1">
+                                            {canManage && (
+                                              <button
+                                                type="button"
+                                                onClick={() => openEditBatchModal(row.item, b)}
+                                                title="Edit batch MRP / Cost / Expiry"
+                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#334155] cursor-pointer"
+                                              >
+                                                <Edit3 className="w-3 h-3" />
+                                                <span>Edit</span>
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
-                                              onClick={() => {
-                                                setAdjustTarget({ item: row.item, batch: b });
-                                                setAdjType(
-                                                  b.expiryStatus === 'EXPIRED'
-                                                    ? 'EXPIRED_WRITE_OFF'
-                                                    : 'STOCK_COUNT_CORRECTION'
-                                                );
-                                                setAdjDelta(
-                                                  b.expiryStatus === 'EXPIRED' && b.baseUnitsAvailable > 0
-                                                    ? String(-b.baseUnitsAvailable)
-                                                    : '-1'
-                                                );
-                                              }}
-                                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#334155] cursor-pointer"
+                                              onClick={() =>
+                                                setHistoryDrawer({
+                                                  entityType: 'BATCH',
+                                                  entityId: b.id,
+                                                  title: `Batch History · ${b.batchNumber}`,
+                                                  subtitle: `${row.item.brandName} · Exp ${b.expiryDate}`,
+                                                })
+                                              }
+                                              title="View Batch Audit History"
+                                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F0FDFA] text-[#0F766E] cursor-pointer"
                                             >
-                                              <SlidersHorizontal className="w-3 h-3 text-[#0F766E]" />
-                                              <span>Adjust</span>
+                                              <History className="w-3 h-3" />
                                             </button>
-                                          )}
+                                            {canManage && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setAdjustTarget({ item: row.item, batch: b });
+                                                  setAdjType(
+                                                    b.expiryStatus === 'EXPIRED'
+                                                      ? 'EXPIRED_WRITE_OFF'
+                                                      : 'STOCK_COUNT_CORRECTION'
+                                                  );
+                                                  setAdjDelta(
+                                                    b.expiryStatus === 'EXPIRED' && b.baseUnitsAvailable > 0
+                                                      ? String(-b.baseUnitsAvailable)
+                                                      : '-1'
+                                                  );
+                                                }}
+                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#334155] cursor-pointer"
+                                              >
+                                                <SlidersHorizontal className="w-3 h-3 text-[#0F766E]" />
+                                                <span>Adjust</span>
+                                              </button>
+                                            )}
+                                          </div>
                                         </td>
                                       </tr>
                                     ))
@@ -785,6 +888,121 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
         initialLines={waOrderLines}
         subtitle="Pre-loaded from live Low Stock and Near-Expiry inventory across your pharmacy."
       />
+
+      {/* Edit Batch Details Modal */}
+      {editBatchTarget && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-md overflow-hidden shadow-lg">
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Edit Batch · {editBatchTarget.item.brandName}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditBatchTarget(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4 text-[#64748B]" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSaveBatchEdit(e)} className="p-4 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Batch Number *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editBatchNum}
+                    onChange={(e) => setEditBatchNum(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono-num uppercase border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Expiry Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editBatchExp}
+                    onChange={(e) => setEditBatchExp(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Purchase Rate / Pack ({currency}) *
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    required
+                    value={editBatchCost}
+                    onChange={(e) => setEditBatchCost(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    MRP / Pack ({currency}) *
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    required
+                    value={editBatchMrp}
+                    onChange={(e) => setEditBatchMrp(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                  Audit Change Reason
+                </label>
+                <input
+                  type="text"
+                  value={editBatchReason}
+                  onChange={(e) => setEditBatchReason(e.target.value)}
+                  placeholder="e.g. Revised distributor batch MRP label"
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditBatchTarget(null)}
+                  className="px-3 py-1.5 border border-[#CBD5E1] rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingBatch}
+                  className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white rounded font-medium cursor-pointer"
+                >
+                  {savingBatch ? 'Saving...' : 'Save Batch Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {historyDrawer && (
+        <EntityHistoryDrawer
+          isOpen
+          onClose={() => setHistoryDrawer(null)}
+          entityType={historyDrawer.entityType}
+          entityId={historyDrawer.entityId}
+          title={historyDrawer.title}
+          subtitle={historyDrawer.subtitle}
+        />
+      )}
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { ControlledPatientDetails } from '../types';
 
@@ -26,8 +26,7 @@ export const ControlledDrugModal: React.FC<ControlledDrugModalProps> = ({
   const [prescriberRegNo, setPrescriberRegNo] = useState(initialDetails?.prescriberRegNo ?? '');
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const trySave = () => {
     const ageNum = Number.parseInt(patientAge, 10);
     if (
       !patientName.trim() ||
@@ -52,6 +51,25 @@ export const ControlledDrugModal: React.FC<ControlledDrugModalProps> = ({
       prescriberName: prescriberName.trim(),
       prescriberRegNo: prescriberRegNo.trim(),
     });
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCancel();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        trySave();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    trySave();
   };
 
   return (
@@ -181,13 +199,13 @@ export const ControlledDrugModal: React.FC<ControlledDrugModalProps> = ({
               onClick={onCancel}
               className="px-3 py-1.5 text-xs font-medium border border-[#CBD5E1] rounded text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
             >
-              Close
+              Close (Esc)
             </button>
             <button
               type="submit"
               className="px-4 py-1.5 text-xs font-medium bg-[#0F766E] hover:bg-[#115E59] text-white rounded cursor-pointer"
             >
-              Verify & Save Register Entry
+              Verify &amp; Save Register Entry (Ctrl+Enter)
             </button>
           </div>
         </form>

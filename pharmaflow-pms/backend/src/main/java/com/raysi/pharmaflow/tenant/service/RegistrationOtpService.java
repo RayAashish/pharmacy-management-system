@@ -86,7 +86,7 @@ public class RegistrationOtpService {
                 || userAccountRepository.existsByEmailIgnoreCase(email)) {
             throw new BusinessRuleException(
                     "EMAIL_ALREADY_REGISTERED",
-                    "This email is already registered to an existing PharmaFlow pharmacy account."
+                    "This email is already registered to an existing NepalPharma pharmacy account."
             );
         }
         return sendOtpForPurpose(
@@ -224,7 +224,7 @@ public class RegistrationOtpService {
                 email,
                 otpCode,
                 "Super-Admin 2-Factor Security Code",
-                "complete sign-in to the PharmaFlow Enterprise Control Plane"
+                "complete sign-in to the NepalPharma Enterprise Control Plane"
         );
 
         return new PlatformChallengeIssued(
@@ -420,24 +420,24 @@ public class RegistrationOtpService {
             MimeMessageHelper helper = new MimeMessageHelper(mime, true, StandardCharsets.UTF_8.name());
             helper.setFrom(mailProperties.getFrom());
             helper.setTo(cleanEmail);
-            helper.setSubject("PharmaFlow Security Alert: Credentials Changed (" + targetUsername + ")");
+            helper.setSubject("NepalPharma Security Alert: Credentials Changed (" + targetUsername + ")");
 
             String plainText = """
-                    PharmaFlow Security Notification
+                    NepalPharma Security Notification
 
                     Pharmacy: %s
                     Account: %s
                     Event: %s
                     Timestamp (UTC): %s
 
-                    Previous active sessions were invalidated. If you did not authorize this change, contact your PharmaFlow administrator immediately.
+                    Previous active sessions were invalidated. If you did not authorize this change, contact your NepalPharma administrator immediately.
                     """.formatted(pharmacyName, targetUsername, changeSummary, Instant.now());
 
             String htmlBody = """
                     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background:#F8FAFC; padding:32px 16px; color:#0F172A;">
                       <div style="max-width:480px; margin:0 auto; background:#FFFFFF; border:1px solid #FECACA; border-radius:8px; overflow:hidden;">
                         <div style="background:#991B1B; padding:16px 24px; color:#FFFFFF;">
-                          <div style="font-size:16px; font-weight:700;">PharmaFlow Security Alert</div>
+                          <div style="font-size:16px; font-weight:700;">NepalPharma Security Alert</div>
                           <div style="font-size:12px; opacity:0.9; margin-top:2px;">Credential &amp; Session Activity Notice</div>
                         </div>
                         <div style="padding:24px; font-size:13px; color:#334155; line-height:1.5;">
@@ -471,10 +471,10 @@ public class RegistrationOtpService {
             MimeMessageHelper helper = new MimeMessageHelper(mime, true, StandardCharsets.UTF_8.name());
             helper.setFrom(mailProperties.getFrom());
             helper.setTo(recipientEmail);
-            helper.setSubject("PharmaFlow Verification Code: " + otpCode);
+            helper.setSubject("NepalPharma Verification Code: " + otpCode);
 
             String plainText = """
-                    PharmaFlow %s
+                    NepalPharma %s
 
                     Your 6-digit verification code is: %s
 
@@ -486,7 +486,7 @@ public class RegistrationOtpService {
                     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background:#F8FAFC; padding:32px 16px; color:#0F172A;">
                       <div style="max-width:480px; margin:0 auto; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; overflow:hidden;">
                         <div style="background:#0F766E; padding:18px 24px; color:#FFFFFF;">
-                          <div style="font-size:16px; font-weight:700; letter-spacing:-0.01em;">PharmaFlow Clinical SaaS</div>
+                          <div style="font-size:16px; font-weight:700; letter-spacing:-0.01em;">NepalPharma Clinical SaaS</div>
                           <div style="font-size:12px; opacity:0.9; margin-top:2px;">%s</div>
                         </div>
                         <div style="padding:24px;">

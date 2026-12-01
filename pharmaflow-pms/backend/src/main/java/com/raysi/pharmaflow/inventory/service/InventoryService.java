@@ -26,6 +26,12 @@ public interface InventoryService {
 
     InventoryDtos.SupplierDto createSupplier(InventoryDtos.CreateSupplierRequest request);
 
+    InventoryDtos.SupplierDto updateSupplier(Long supplierId, InventoryDtos.UpdateSupplierRequest request);
+
+    InventoryDtos.StockBatchDto updateBatch(Long batchId, InventoryDtos.UpdateBatchRequest request);
+
+    InventoryDtos.PurchaseInvoiceDto updatePurchaseMetadata(Long purchaseId, InventoryDtos.UpdatePurchaseMetadataRequest request);
+
     List<InventoryDtos.PurchaseInvoiceDto> listPurchaseInvoices();
 
     InventoryDtos.PurchaseInvoiceDto recordPurchase(InventoryDtos.CreatePurchaseInvoiceRequest request);

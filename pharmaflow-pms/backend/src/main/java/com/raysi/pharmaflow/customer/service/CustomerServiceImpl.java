@@ -6,6 +6,8 @@ import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.AuthenticatedUser;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
+import com.raysi.pharmaflow.compliance.dto.RevisionDtos;
+import com.raysi.pharmaflow.compliance.service.UniversalRevisionService;
 import com.raysi.pharmaflow.customer.dto.CustomerDtos;
 import com.raysi.pharmaflow.customer.model.Customer;
 import com.raysi.pharmaflow.customer.model.CustomerCreditPayment;
@@ -55,7 +57,9 @@ public class CustomerServiceImpl implements CustomerService {
     private static final Logger log = LoggerFactory.getLogger(CustomerServiceImpl.class);
     private static final BigDecimal DEFAULT_LIMIT = new BigDecimal("5000.00");
     private static final BigDecimal NEAR_LIMIT_THRESHOLD = new BigDecimal("0.80");
-    private static final Set<String> REPAYMENT_MODES = Set.of("CASH", "QR_DIGITAL", "CARD");
+    private static final Set<String> REPAYMENT_MODES = Set.of(
+            "CASH", "QR_DIGITAL", "CARD", "BANK_TRANSFER", "CHEQUE", "UPI_ONLINE", "FONEPAY_QR"
+    );
     private static final Set<String> VALID_ID_DOC_TYPES = Set.of(
             "CITIZENSHIP", "NATIONAL_ID_CARD", "AADHAAR", "PAN_CARD", "VOTER_ID", "DRIVING_LICENSE", "PASSPORT"
     );
@@ -67,6 +71,7 @@ public class CustomerServiceImpl implements CustomerService {
     private final UserAccountRepository userAccountRepository;
     private final PasswordEncoder passwordEncoder;
     private final TenantService tenantService;
+    private final UniversalRevisionService universalRevisionService;
     private final List<RefillNotificationProvider> refillProviders;
     private final ApplicationEventPublisher eventPublisher;
     private final JdbcTemplate jdbcTemplate;
@@ -79,6 +84,7 @@ public class CustomerServiceImpl implements CustomerService {
             UserAccountRepository userAccountRepository,
             PasswordEncoder passwordEncoder,
             TenantService tenantService,
+            UniversalRevisionService universalRevisionService,
             List<RefillNotificationProvider> refillProviders,
             ApplicationEventPublisher eventPublisher,
             JdbcTemplate jdbcTemplate,
@@ -90,6 +96,7 @@ public class CustomerServiceImpl implements CustomerService {
         this.userAccountRepository = userAccountRepository;
         this.passwordEncoder = passwordEncoder;
         this.tenantService = tenantService;
+        this.universalRevisionService = universalRevisionService;
         this.refillProviders = refillProviders;
         this.eventPublisher = eventPublisher;
         this.jdbcTemplate = jdbcTemplate;
@@ -545,48 +552,108 @@ public class CustomerServiceImpl implements CustomerService {
     ) {
         UUID tenantId = SecurityUtils.currentTenantId();
         Customer customer = loadActiveCustomer(customerId, tenantId);
-        String mode = request.paymentMode().trim().toUpperCase(Locale.ROOT);
-        if (!REPAYMENT_MODES.contains(mode)) {
-            throw new BusinessRuleException("INVALID_PAYMENT_MODE", "Credit repayment mode must be CASH, QR_DIGITAL, or CARD.");
+
+        List<CustomerDtos.CustomerPaymentSplitItem> splits = new ArrayList<>();
+        if (request.paymentSplits() != null && !request.paymentSplits().isEmpty()) {
+            for (CustomerDtos.CustomerPaymentSplitItem sp : request.paymentSplits()) {
+                String mode = sp.paymentMode() != null ? sp.paymentMode().trim().toUpperCase(Locale.ROOT) : "";
+                if (!REPAYMENT_MODES.contains(mode)) {
+                    throw new BusinessRuleException("INVALID_PAYMENT_MODE",
+                            "Unsupported Khata repayment mode: " + mode);
+                }
+                BigDecimal amt = sp.amount() != null ? sp.amount().setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+                if (amt.compareTo(BigDecimal.ZERO) <= 0) {
+                    throw new BusinessRuleException("INVALID_REPAYMENT", "Each repayment split amount must be positive.");
+                }
+                splits.add(new CustomerDtos.CustomerPaymentSplitItem(
+                        mode,
+                        amt,
+                        sp.referenceNo() != null ? sp.referenceNo().trim() : "",
+                        sp.chequeDate(),
+                        sp.notes() != null ? sp.notes().trim() : ""
+                ));
+            }
+        } else {
+            String mode = request.paymentMode() != null ? request.paymentMode().trim().toUpperCase(Locale.ROOT) : "";
+            if (!REPAYMENT_MODES.contains(mode)) {
+                throw new BusinessRuleException("INVALID_PAYMENT_MODE",
+                        "Credit repayment mode must be CASH, QR_DIGITAL, CARD, BANK_TRANSFER, CHEQUE, UPI_ONLINE, or FONEPAY_QR.");
+            }
+            BigDecimal amt = request.amount() != null ? request.amount().setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+            if (amt.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BusinessRuleException("INVALID_REPAYMENT", "Repayment amount must be positive.");
+            }
+            splits.add(new CustomerDtos.CustomerPaymentSplitItem(
+                    mode,
+                    amt,
+                    request.referenceNo() != null ? request.referenceNo().trim() : "",
+                    null,
+                    request.notes() != null ? request.notes().trim() : ""
+            ));
         }
-        BigDecimal amt = request.amount().setScale(2, RoundingMode.HALF_UP);
-        if (amt.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new BusinessRuleException("INVALID_REPAYMENT", "Repayment amount must be positive.");
-        }
+
+        BigDecimal totalAmt = splits.stream()
+                .map(CustomerDtos.CustomerPaymentSplitItem::amount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, RoundingMode.HALF_UP);
 
         TenantDtos.TerminalDto terminal = tenantService.resolveCurrentTerminal();
         BigDecimal previousBalance = customer.getCreditBalance();
-        BigDecimal updatedBalance = previousBalance.subtract(amt).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal updatedBalance = previousBalance.subtract(totalAmt).setScale(2, RoundingMode.HALF_UP);
         customer.setCreditBalance(updatedBalance);
         customer.setUpdatedAt(Instant.now());
         customerRepository.saveAndFlush(customer);
 
-        CustomerCreditPayment payment = new CustomerCreditPayment();
-        payment.setTenantId(tenantId);
-        payment.setCustomerId(customerId);
-        payment.setAmount(amt);
-        payment.setPaymentMode(mode);
-        payment.setReferenceNo(request.referenceNo() != null ? request.referenceNo().trim() : "");
-        payment.setNotes(request.notes() != null ? request.notes().trim() : "");
-        payment.setReceivedBy(SecurityUtils.currentUsername());
-        payment.setTerminalId(terminal.id());
-        payment.setTerminalCode(terminal.code());
-        payment.setTerminalDisplayName(terminal.displayName());
-        payment.setCreatedAt(Instant.now());
+        UUID groupId = splits.size() > 1 ? UUID.randomUUID() : null;
+        Instant now = Instant.now();
+        String actor = SecurityUtils.currentUsername();
+        List<CustomerDtos.CustomerCreditPaymentDto> savedDtos = new ArrayList<>(splits.size());
+        for (int i = 0; i < splits.size(); i++) {
+            CustomerDtos.CustomerPaymentSplitItem sp = splits.get(i);
+            CustomerCreditPayment payment = new CustomerCreditPayment();
+            payment.setTenantId(tenantId);
+            payment.setCustomerId(customerId);
+            payment.setAmount(sp.amount());
+            payment.setPaymentMode(sp.paymentMode());
+            payment.setReferenceNo(sp.referenceNo() != null ? sp.referenceNo() : "");
+            String noteVal = sp.notes() != null && !sp.notes().isBlank()
+                    ? sp.notes()
+                    : (request.notes() != null ? request.notes().trim() : "");
+            if (sp.chequeDate() != null) {
+                noteVal = (noteVal.isBlank() ? "" : noteVal + " · ") + "Cheque date " + sp.chequeDate();
+            }
+            payment.setNotes(noteVal);
+            payment.setReceivedBy(actor);
+            payment.setTerminalId(terminal.id());
+            payment.setTerminalCode(terminal.code());
+            payment.setTerminalDisplayName(terminal.displayName());
+            payment.setSettlementGroupId(groupId);
+            payment.setChequeDate(sp.chequeDate());
+            payment.setCreatedAt(now.plusMillis(i));
+            CustomerCreditPayment saved = paymentRepository.saveAndFlush(payment);
+            savedDtos.add(toPaymentDto(saved, customer.getName()));
+        }
 
-        CustomerCreditPayment saved = paymentRepository.saveAndFlush(payment);
-        CustomerDtos.CustomerCreditPaymentDto dto = toPaymentDto(saved, customer.getName());
+        CustomerDtos.CustomerCreditPaymentDto first = savedDtos.getFirst();
+        CustomerDtos.CustomerCreditPaymentDto dto = savedDtos.size() > 1
+                ? new CustomerDtos.CustomerCreditPaymentDto(
+                        first.id(), first.customerId(), first.customerName(), totalAmt,
+                        "MIXED_SPLIT", first.referenceNo(), first.notes(), first.receivedBy(),
+                        first.terminalId(), first.terminalCode(), first.terminalDisplayName(),
+                        first.createdAt(), first.transactionType(), groupId, null, savedDtos
+                )
+                : first;
 
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
                 AuditLogEvent.AuditActionType.CUSTOMER_CREDIT_REPAYMENT,
                 "Customer",
                 String.valueOf(customerId),
-                SecurityUtils.currentUsername(),
+                actor,
                 terminal.code(),
-                "Recorded Khata repayment of " + amt + " (" + mode + ") from " + customer.getName(),
+                "Recorded Khata repayment of " + totalAmt + " (" + dto.paymentMode() + ") from " + customer.getName(),
                 Map.of("creditBalance", previousBalance),
-                Map.of("creditBalance", updatedBalance, "paymentId", Objects.requireNonNull(saved.getId()))
+                Map.of("creditBalance", updatedBalance, "paymentId", first.id(), "splitCount", splits.size())
         ));
         eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "KHATA_PAYMENT_SETTLED"));
 
@@ -879,6 +946,25 @@ public class CustomerServiceImpl implements CustomerService {
         rev.setChangeSummary(summary);
         rev.setChangedAt(Instant.now());
         revisionRepository.save(rev);
+
+        List<RevisionDtos.FieldDiffDto> diffs = (previousSnapshot.isEmpty() || newSnapshot == null)
+                ? List.of()
+                : computeFieldDiffs(previousSnapshot, newSnapshot).stream()
+                        .map(d -> new RevisionDtos.FieldDiffDto(d.field(), d.label(), d.oldValue(), d.newValue()))
+                        .toList();
+        String entityLabel = newSnapshot != null && newSnapshot.get("name") != null
+                ? String.valueOf(newSnapshot.get("name"))
+                : String.valueOf(previousSnapshot.getOrDefault("name", "Customer #" + customerId));
+        universalRevisionService.recordCustomerBridgeRevision(
+                tenantId,
+                customerId,
+                entityLabel,
+                actionType,
+                previousSnapshot,
+                newSnapshot,
+                diffs,
+                summary
+        );
     }
 
     private Map<String, Object> snapshotOf(Customer c) {
@@ -1121,7 +1207,10 @@ public class CustomerServiceImpl implements CustomerService {
                 p.getTerminalCode(),
                 p.getTerminalDisplayName(),
                 p.getCreatedAt(),
-                p.getTransactionType()
+                p.getTransactionType(),
+                p.getSettlementGroupId(),
+                p.getChequeDate(),
+                List.of()
         );
     }
 }

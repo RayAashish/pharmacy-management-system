@@ -51,8 +51,19 @@ public final class BillingDtos {
     public record PaymentSplitRequest(
             @NotNull PaymentMode paymentMode,
             @NotNull @DecimalMin("0.00") BigDecimal amount,
-            @Nullable @Size(max = 80) String referenceNo
-    ) {}
+            @Nullable @Size(max = 80) String referenceNo,
+            @Nullable @Size(max = 8) String tenderCurrency,
+            @Nullable @DecimalMin("0.00") BigDecimal tenderAmount,
+            @Nullable @DecimalMin("0.0001") BigDecimal exchangeRateApplied
+    ) {
+        public PaymentSplitRequest(
+                PaymentMode paymentMode,
+                BigDecimal amount,
+                @Nullable String referenceNo
+        ) {
+            this(paymentMode, amount, referenceNo, null, null, null);
+        }
+    }
 
     public record HoldBillRequest(
             @Nullable Long heldBillId,
@@ -88,7 +99,8 @@ public final class BillingDtos {
             ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
             @NotEmpty List<@Valid BillLineRequest> items,
             @NotEmpty List<@Valid PaymentSplitRequest> payments,
-            @Nullable Long customerId
+            @Nullable Long customerId,
+            @Nullable @Size(max = 8) String changeCurrency
     ) {
         public FinalizeBillRequest(
                 @Nullable Long heldBillId,
@@ -100,7 +112,21 @@ public final class BillingDtos {
                 List<BillLineRequest> items,
                 List<PaymentSplitRequest> payments
         ) {
-            this(heldBillId, customerName, customerPhone, billDiscountPercent, notes, controlledPatientDetails, items, payments, null);
+            this(heldBillId, customerName, customerPhone, billDiscountPercent, notes, controlledPatientDetails, items, payments, null, null);
+        }
+
+        public FinalizeBillRequest(
+                @Nullable Long heldBillId,
+                @Nullable String customerName,
+                @Nullable String customerPhone,
+                @Nullable BigDecimal billDiscountPercent,
+                @Nullable String notes,
+                ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
+                List<BillLineRequest> items,
+                List<PaymentSplitRequest> payments,
+                @Nullable Long customerId
+        ) {
+            this(heldBillId, customerName, customerPhone, billDiscountPercent, notes, controlledPatientDetails, items, payments, customerId, null);
         }
     }
 
@@ -180,8 +206,22 @@ public final class BillingDtos {
             Long id,
             PaymentMode paymentMode,
             BigDecimal amount,
-            String referenceNo
-    ) {}
+            String referenceNo,
+            String tenderCurrency,
+            BigDecimal tenderAmount,
+            BigDecimal exchangeRateApplied,
+            BigDecimal changeGivenAmount,
+            String changeGivenCurrency
+    ) {
+        public BillPaymentDto(
+                Long id,
+                PaymentMode paymentMode,
+                BigDecimal amount,
+                String referenceNo
+        ) {
+            this(id, paymentMode, amount, referenceNo, "NPR", amount, BigDecimal.ONE, BigDecimal.ZERO, "NPR");
+        }
+    }
 
     public record SalesBillDto(
             Long id,
@@ -213,8 +253,49 @@ public final class BillingDtos {
             Instant createdAt,
             List<SalesBillItemDto> items,
             List<BillPaymentDto> payments,
-            TenantDtos.StoreSettingsDto storeSettings
-    ) {}
+            TenantDtos.StoreSettingsDto storeSettings,
+            String changeGivenCurrency,
+            BigDecimal changeGivenAmount
+    ) {
+        public SalesBillDto(
+                Long id,
+                @Nullable String invoiceNumber,
+                BillStatus status,
+                @Nullable Long terminalId,
+                String terminalCode,
+                String terminalDisplayName,
+                String cashierUsername,
+                @Nullable Long customerId,
+                String customerName,
+                String customerPhone,
+                BigDecimal subtotalAmount,
+                BigDecimal lineDiscountTotal,
+                BigDecimal billDiscountPercent,
+                BigDecimal billDiscountAmount,
+                BigDecimal taxableAmount,
+                BigDecimal taxAmount,
+                BigDecimal grandTotal,
+                BigDecimal paidAmount,
+                BigDecimal changeAmount,
+                @Nullable String holdLabel,
+                String notes,
+                ComplianceDtos.@Nullable ControlledPatientDetails controlledPatientDetails,
+                @Nullable String voidReason,
+                @Nullable String voidedBy,
+                @Nullable Instant voidedAt,
+                @Nullable Instant finalizedAt,
+                Instant createdAt,
+                List<SalesBillItemDto> items,
+                List<BillPaymentDto> payments,
+                TenantDtos.StoreSettingsDto storeSettings
+        ) {
+            this(id, invoiceNumber, status, terminalId, terminalCode, terminalDisplayName, cashierUsername,
+                    customerId, customerName, customerPhone, subtotalAmount, lineDiscountTotal, billDiscountPercent,
+                    billDiscountAmount, taxableAmount, taxAmount, grandTotal, paidAmount, changeAmount,
+                    holdLabel, notes, controlledPatientDetails, voidReason, voidedBy, voidedAt, finalizedAt,
+                    createdAt, items, payments, storeSettings, "NPR", changeAmount);
+        }
+    }
 
     public record HeldBillSummaryDto(
             Long id,

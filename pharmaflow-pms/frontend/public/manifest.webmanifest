@@ -1,6 +1,6 @@
 {
-  "name": "PharmaFlow Control — Enterprise SaaS",
-  "short_name": "PharmaFlow Control",
+  "name": "NepalPharma Control — Enterprise SaaS",
+  "short_name": "NepalPharma Control",
   "description": "Founder SaaS Control Plane for multi-tenant pharmacy provisioning, quotas, cloud backup telemetry & workspace lifecycle.",
   "start_url": "/",
   "scope": "/",

@@ -43,6 +43,21 @@ public class BillPayment {
     @Column(name = "reference_no", nullable = false, length = 80)
     private String referenceNo = "";
 
+    @Column(name = "tender_currency", nullable = false, length = 8)
+    private String tenderCurrency = "NPR";
+
+    @Column(name = "tender_amount", nullable = false, precision = 14, scale = 2)
+    private BigDecimal tenderAmount = BigDecimal.ZERO;
+
+    @Column(name = "exchange_rate_applied", nullable = false, precision = 10, scale = 4)
+    private BigDecimal exchangeRateApplied = BigDecimal.ONE;
+
+    @Column(name = "change_given_amount", nullable = false, precision = 14, scale = 2)
+    private BigDecimal changeGivenAmount = BigDecimal.ZERO;
+
+    @Column(name = "change_given_currency", nullable = false, length = 8)
+    private String changeGivenCurrency = "NPR";
+
     public BillPayment() {}
 
     public @Nullable Long getId() { return id; }
@@ -56,4 +71,14 @@ public class BillPayment {
     public void setAmount(BigDecimal amount) { this.amount = amount; }
     public String getReferenceNo() { return referenceNo; }
     public void setReferenceNo(String referenceNo) { this.referenceNo = referenceNo; }
+    public String getTenderCurrency() { return tenderCurrency; }
+    public void setTenderCurrency(String tenderCurrency) { this.tenderCurrency = tenderCurrency; }
+    public BigDecimal getTenderAmount() { return tenderAmount; }
+    public void setTenderAmount(BigDecimal tenderAmount) { this.tenderAmount = tenderAmount; }
+    public BigDecimal getExchangeRateApplied() { return exchangeRateApplied; }
+    public void setExchangeRateApplied(BigDecimal exchangeRateApplied) { this.exchangeRateApplied = exchangeRateApplied; }
+    public BigDecimal getChangeGivenAmount() { return changeGivenAmount; }
+    public void setChangeGivenAmount(BigDecimal changeGivenAmount) { this.changeGivenAmount = changeGivenAmount; }
+    public String getChangeGivenCurrency() { return changeGivenCurrency; }
+    public void setChangeGivenCurrency(String changeGivenCurrency) { this.changeGivenCurrency = changeGivenCurrency; }
 }

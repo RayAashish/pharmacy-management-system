@@ -39,7 +39,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   onJumpToSupplierReturn,
   onJumpToCustomersRefills,
 }) => {
-  const currency = storeSettings.currencySymbol || '$';
+  const currency = storeSettings.currencySymbol || 'Rs';
   const [preset, setPreset] = useState<'TODAY' | '7D' | '30D' | 'CUSTOM'>('30D');
   const [customFrom, setCustomFrom] = useState(() =>
     new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10)
@@ -344,6 +344,52 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
                 <div className="text-[10px] text-[#64748B] font-mono-num">
                   Cash + Bank + Khata minus Distributor Dues
                 </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Supplier Purchase Outflows & Dual-Currency Cash Drawers */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white border border-[#FDE68A] rounded-lg p-3">
+              <div className="text-[11px] font-semibold text-[#B45309]">
+                Supplier Cash &amp; Bank Outflows ({overview.fromDate} → {overview.toDate})
+              </div>
+              <div className="text-lg font-bold font-mono-num text-[#B91C1C] mt-0.5">
+                -{formatMoney(overview.purchaseTotalPaidOutflow ?? 0, currency)}
+              </div>
+              <div className="text-[10px] text-[#64748B] font-mono-num">
+                Drawer Cash: {formatMoney(overview.purchaseCashOutflow ?? 0, currency)} · Bank/Cheque/QR:{' '}
+                {formatMoney(overview.purchaseBankOutflow ?? 0, currency)}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#A7F3D0] rounded-lg p-3">
+              <div className="text-[11px] font-semibold text-[#047857]">
+                Net Operating Cash-in-Hand (After Supplier Cash Paid)
+              </div>
+              <div className="text-lg font-bold font-mono-num text-[#047857] mt-0.5">
+                {formatMoney(overview.netOperatingCashInHand ?? overview.netCashInHand, currency)}
+              </div>
+              <div className="text-[10px] text-[#64748B] font-mono-num">
+                Gross Cash In {formatMoney(overview.netCashInHand, currency)} minus Supplier Cash Outflow{' '}
+                {formatMoney(overview.purchaseCashOutflow ?? 0, currency)}
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#CBD5E1] rounded-lg p-3">
+              <div className="text-[11px] font-semibold text-[#0F172A]">
+                Physical Drawer Cash Split (NPR vs INR)
+              </div>
+              <div className="flex flex-wrap items-baseline gap-3 mt-0.5 font-mono-num">
+                <span className="text-lg font-bold text-[#0F766E]">
+                  NPR {(overview.nprCashInDrawer ?? overview.netCashInHand).toFixed(2)}
+                </span>
+                <span className="text-sm font-bold text-[#1D4ED8]">
+                  INR {(overview.inrCashInDrawer ?? 0).toFixed(2)}
+                </span>
+              </div>
+              <div className="text-[10px] text-[#64748B] font-mono-num">
+                Sum across open/closed shifts in range (separate physical note drawers)
               </div>
             </div>
           </div>

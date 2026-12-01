@@ -23,7 +23,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
-      aria-label="PharmaFlow Logo"
+      aria-label="NepalPharma Logo"
     >
       <rect x="2" y="2" width="60" height="60" rx="15" fill={bg} />
       <rect

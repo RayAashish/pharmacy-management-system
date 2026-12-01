@@ -1,8 +1,8 @@
 [package]
 name = "pharmaflow"
 version = "1.0.0"
-description = "PharmaFlow Clinical Pharmacy Management System Desktop"
-authors = ["PharmaFlow"]
+description = "NepalPharma Clinical Pharmacy Management System Desktop"
+authors = ["NepalPharma"]
 edition = "2021"
 
 [lib]

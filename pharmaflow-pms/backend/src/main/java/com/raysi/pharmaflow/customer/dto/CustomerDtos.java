@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 public final class CustomerDtos {
 
@@ -109,12 +110,30 @@ public final class CustomerDtos {
             Instant changedAt
     ) {}
 
-    public record RecordCreditRepaymentRequest(
+    public record CustomerPaymentSplitItem(
+            @NotBlank @Size(max = 32) String paymentMode,
             @NotNull @DecimalMin("0.01") BigDecimal amount,
-            @NotBlank String paymentMode,
-            @Nullable @Size(max = 80) String referenceNo,
+            @Nullable @Size(max = 120) String referenceNo,
+            @Nullable LocalDate chequeDate,
             @Nullable @Size(max = 300) String notes
     ) {}
+
+    public record RecordCreditRepaymentRequest(
+            @Nullable @DecimalMin("0.01") BigDecimal amount,
+            @Nullable String paymentMode,
+            @Nullable @Size(max = 80) String referenceNo,
+            @Nullable @Size(max = 300) String notes,
+            @Nullable List<@jakarta.validation.Valid CustomerPaymentSplitItem> paymentSplits
+    ) {
+        public RecordCreditRepaymentRequest(
+                BigDecimal amount,
+                String paymentMode,
+                @Nullable String referenceNo,
+                @Nullable String notes
+        ) {
+            this(amount, paymentMode, referenceNo, notes, null);
+        }
+    }
 
     public record CustomerCreditPaymentDto(
             Long id,
@@ -129,7 +148,10 @@ public final class CustomerDtos {
             String terminalCode,
             String terminalDisplayName,
             Instant createdAt,
-            String transactionType
+            String transactionType,
+            @Nullable UUID settlementGroupId,
+            @Nullable LocalDate chequeDate,
+            List<CustomerCreditPaymentDto> splitEntries
     ) {
         public CustomerCreditPaymentDto(
                 Long id,
@@ -146,7 +168,28 @@ public final class CustomerDtos {
                 Instant createdAt
         ) {
             this(id, customerId, customerName, amount, paymentMode, referenceNo, notes,
-                    receivedBy, terminalId, terminalCode, terminalDisplayName, createdAt, "REPAYMENT");
+                    receivedBy, terminalId, terminalCode, terminalDisplayName, createdAt, "REPAYMENT",
+                    null, null, List.of());
+        }
+
+        public CustomerCreditPaymentDto(
+                Long id,
+                Long customerId,
+                String customerName,
+                BigDecimal amount,
+                String paymentMode,
+                String referenceNo,
+                String notes,
+                String receivedBy,
+                @Nullable Long terminalId,
+                String terminalCode,
+                String terminalDisplayName,
+                Instant createdAt,
+                String transactionType
+        ) {
+            this(id, customerId, customerName, amount, paymentMode, referenceNo, notes,
+                    receivedBy, terminalId, terminalCode, terminalDisplayName, createdAt, transactionType,
+                    null, null, List.of());
         }
     }
 

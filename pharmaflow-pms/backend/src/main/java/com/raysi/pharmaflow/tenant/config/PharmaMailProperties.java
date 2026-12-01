@@ -10,7 +10,7 @@ public class PharmaMailProperties {
     private int port = 587;
     private String username = "";
     private String password = "";
-    private String from = "PharmaFlow Security <no-reply@pharmaflow.local>";
+    private String from = "NepalPharma Security <no-reply@nepalpharma.local>";
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }

@@ -14,19 +14,19 @@ const appEntryFile = path.resolve(
 function appTargetHtmlPlugin(): Plugin {
   const isAdmin = appTarget === 'admin'
   return {
-    name: 'pharmaflow-app-target-html',
+    name: 'nepalpharma-app-target-html',
     transformIndexHtml(html) {
       if (!isAdmin) return html
       return html
         .replace(
-          '<title>PharmaFlow — Clinical Pharmacy Management</title>',
-          `<title>PharmaFlow Control — Enterprise SaaS</title>
+          '<title>NepalPharma — Clinical Pharmacy Management</title>',
+          `<title>NepalPharma Control — Enterprise SaaS</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#0F766E" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="PharmaFlow Control" />
+    <meta name="apple-mobile-web-app-title" content="NepalPharma Control" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />`
         )
     },

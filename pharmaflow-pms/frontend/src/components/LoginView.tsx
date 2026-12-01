@@ -149,7 +149,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       if (response.user.role === 'SUPER_ADMIN') {
         setError(
-          'Super-Admin accounts must sign in using the dedicated PharmaFlow Control app.'
+          'Super-Admin accounts must sign in using the dedicated NepalPharma Control app.'
         );
         return;
       }
@@ -166,7 +166,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        setError('Unable to reach PharmaFlow server.');
+        setError('Unable to reach NepalPharma server.');
       }
     } finally {
       setLoading(false);
@@ -214,7 +214,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   const displayName =
-    branding?.pharmacyDisplayName || boundWorkspace?.pharmacyDisplayName || 'PharmaFlow';
+    branding?.pharmacyDisplayName || boundWorkspace?.pharmacyDisplayName || 'NepalPharma';
   const displayTagline =
     branding?.tagline || boundWorkspace?.tagline || 'Clinical Pharmacy Point-of-Sale & Inventory';
   const displayLogo =
@@ -242,7 +242,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               ? 'Onboard Your Pharmacy'
               : boundWorkspace
                 ? displayName
-                : 'Welcome to PharmaFlow'}
+                : 'Welcome to NepalPharma'}
           </h1>
           <p className="text-xs text-[#64748B] mt-1">
             {entryMode === 'register'

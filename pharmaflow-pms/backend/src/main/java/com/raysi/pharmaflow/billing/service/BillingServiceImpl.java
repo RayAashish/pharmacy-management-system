@@ -299,24 +299,76 @@ public class BillingServiceImpl implements BillingService {
 
         BigDecimal nonCreditPaid = BigDecimal.ZERO;
         BigDecimal explicitCreditAmount = BigDecimal.ZERO;
+        BigDecimal primaryInrRate = BigDecimal.ZERO;
+        String baseCurrency = normalizeCurrency(storeSettings.baseCurrency(), "NPR");
+        String secondaryCurrency = normalizeCurrency(storeSettings.secondaryCurrencyCode(), "INR");
+        BigDecimal configuredSecondaryRate = "CUSTOM".equalsIgnoreCase(storeSettings.fxRateMode())
+                ? storeSettings.customFxRate()
+                : storeSettings.officialPeggedRate();
+        if (configuredSecondaryRate == null || configuredSecondaryRate.compareTo(BigDecimal.ZERO) <= 0) {
+            configuredSecondaryRate = new BigDecimal("1.6000");
+        }
+
         for (BillingDtos.PaymentSplitRequest payReq : request.payments()) {
-            BigDecimal amt = payReq.amount().setScale(2, RoundingMode.HALF_UP);
-            if (amt.compareTo(BigDecimal.ZERO) <= 0 && request.payments().size() > 1) {
+            String tenderCurrency = normalizeCurrency(payReq.tenderCurrency(), baseCurrency);
+            boolean isSecondary = !tenderCurrency.equals(baseCurrency);
+            if (isSecondary && (!storeSettings.secondaryCurrencyEnabled() || !tenderCurrency.equals(secondaryCurrency))) {
+                throw new BusinessRuleException(
+                        HttpStatus.BAD_REQUEST,
+                        "UNSUPPORTED_TENDER_CURRENCY",
+                        "Currency " + tenderCurrency + " is not enabled for this pharmacy workspace."
+                );
+            }
+            if (isSecondary && payReq.paymentMode() == PaymentMode.CREDIT_ACCOUNT) {
+                throw new BusinessRuleException(
+                        HttpStatus.BAD_REQUEST,
+                        "CREDIT_CURRENCY_MISMATCH",
+                        "Khata credit account entries must be recorded in base currency (" + baseCurrency + ")."
+                );
+            }
+
+            BigDecimal rateApplied;
+            if (!isSecondary) {
+                rateApplied = BigDecimal.ONE.setScale(4, RoundingMode.HALF_UP);
+            } else if (storeSettings.allowCashierFxOverride()
+                    && payReq.exchangeRateApplied() != null
+                    && payReq.exchangeRateApplied().compareTo(BigDecimal.ZERO) > 0) {
+                rateApplied = payReq.exchangeRateApplied().setScale(4, RoundingMode.HALF_UP);
+            } else {
+                rateApplied = configuredSecondaryRate.setScale(4, RoundingMode.HALF_UP);
+            }
+
+            BigDecimal tenderAmt = payReq.tenderAmount() != null
+                    ? payReq.tenderAmount().setScale(2, RoundingMode.HALF_UP)
+                    : payReq.amount().setScale(2, RoundingMode.HALF_UP);
+            BigDecimal baseEquivAmt = isSecondary
+                    ? tenderAmt.multiply(rateApplied).setScale(2, RoundingMode.HALF_UP)
+                    : tenderAmt;
+
+            if (baseEquivAmt.compareTo(BigDecimal.ZERO) <= 0 && request.payments().size() > 1) {
                 continue;
             }
             if (payReq.paymentMode() == PaymentMode.CREDIT_ACCOUNT) {
-                if (amt.compareTo(BigDecimal.ZERO) <= 0) {
+                if (baseEquivAmt.compareTo(BigDecimal.ZERO) <= 0) {
                     continue;
                 }
-                explicitCreditAmount = explicitCreditAmount.add(amt);
+                explicitCreditAmount = explicitCreditAmount.add(baseEquivAmt);
             } else {
-                nonCreditPaid = nonCreditPaid.add(amt);
+                nonCreditPaid = nonCreditPaid.add(baseEquivAmt);
+                if (isSecondary) {
+                    primaryInrRate = rateApplied;
+                }
             }
             BillPayment payment = new BillPayment();
             payment.setTenantId(tenantId);
             payment.setPaymentMode(payReq.paymentMode());
-            payment.setAmount(amt);
+            payment.setAmount(baseEquivAmt);
             payment.setReferenceNo(payReq.referenceNo() != null ? payReq.referenceNo().trim() : "");
+            payment.setTenderCurrency(tenderCurrency);
+            payment.setTenderAmount(tenderAmt);
+            payment.setExchangeRateApplied(rateApplied);
+            payment.setChangeGivenAmount(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+            payment.setChangeGivenCurrency(baseCurrency);
             bill.addPayment(payment);
         }
 
@@ -340,6 +392,11 @@ public class BillingServiceImpl implements BillingService {
                 autoCredit.setPaymentMode(PaymentMode.CREDIT_ACCOUNT);
                 autoCredit.setAmount(unpaidBalanceDue);
                 autoCredit.setReferenceNo("AUTO_BALANCE_DUE");
+                autoCredit.setTenderCurrency(baseCurrency);
+                autoCredit.setTenderAmount(unpaidBalanceDue);
+                autoCredit.setExchangeRateApplied(BigDecimal.ONE.setScale(4, RoundingMode.HALF_UP));
+                autoCredit.setChangeGivenAmount(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+                autoCredit.setChangeGivenCurrency(baseCurrency);
                 bill.addPayment(autoCredit);
             }
             BigDecimal totalCreditAdded = explicitCreditAmount.add(unpaidBalanceDue).setScale(2, RoundingMode.HALF_UP);
@@ -349,6 +406,29 @@ public class BillingServiceImpl implements BillingService {
         }
 
         BigDecimal changeAmount = nonCreditPaid.subtract(grandTotal).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+        String requestedChangeCurrency = normalizeCurrency(request.changeCurrency(), baseCurrency);
+        String resolvedChangeCurrency = baseCurrency;
+        BigDecimal resolvedChangeGivenAmount = changeAmount;
+        if (changeAmount.compareTo(BigDecimal.ZERO) > 0
+                && !requestedChangeCurrency.equals(baseCurrency)
+                && storeSettings.secondaryCurrencyEnabled()
+                && requestedChangeCurrency.equals(secondaryCurrency)) {
+            BigDecimal rateForChange = primaryInrRate.compareTo(BigDecimal.ZERO) > 0 ? primaryInrRate : configuredSecondaryRate;
+            if (rateForChange.compareTo(BigDecimal.ZERO) > 0) {
+                resolvedChangeCurrency = secondaryCurrency;
+                resolvedChangeGivenAmount = changeAmount.divide(rateForChange, 2, RoundingMode.HALF_UP);
+            }
+        }
+        if (changeAmount.compareTo(BigDecimal.ZERO) > 0) {
+            BillPayment firstCashOrTender = bill.getPayments().stream()
+                    .filter(p -> p.getPaymentMode() != PaymentMode.CREDIT_ACCOUNT)
+                    .findFirst()
+                    .orElse(null);
+            if (firstCashOrTender != null) {
+                firstCashOrTender.setChangeGivenCurrency(resolvedChangeCurrency);
+                firstCashOrTender.setChangeGivenAmount(resolvedChangeGivenAmount);
+            }
+        }
 
         bill.setSubtotalAmount(subtotal.setScale(2, RoundingMode.HALF_UP));
         bill.setLineDiscountTotal(lineDiscTotal.setScale(2, RoundingMode.HALF_UP));
@@ -358,6 +438,8 @@ public class BillingServiceImpl implements BillingService {
         bill.setGrandTotal(grandTotal);
         bill.setPaidAmount(nonCreditPaid.setScale(2, RoundingMode.HALF_UP));
         bill.setChangeAmount(changeAmount);
+        bill.setChangeGivenCurrency(resolvedChangeCurrency);
+        bill.setChangeGivenAmount(resolvedChangeGivenAmount);
 
         SalesBill savedBill = salesBillRepository.saveAndFlush(bill);
         Long savedBillId = Objects.requireNonNull(savedBill.getId());
@@ -877,7 +959,12 @@ public class BillingServiceImpl implements BillingService {
                         Objects.requireNonNull(p.getId()),
                         p.getPaymentMode(),
                         p.getAmount(),
-                        p.getReferenceNo()
+                        p.getReferenceNo(),
+                        p.getTenderCurrency(),
+                        p.getTenderAmount(),
+                        p.getExchangeRateApplied(),
+                        p.getChangeGivenAmount(),
+                        p.getChangeGivenCurrency()
                 ))
                 .toList();
 
@@ -911,7 +998,16 @@ public class BillingServiceImpl implements BillingService {
                 b.getCreatedAt(),
                 itemDtos,
                 paymentDtos,
-                storeSettings
+                storeSettings,
+                b.getChangeGivenCurrency(),
+                b.getChangeGivenAmount()
         );
+    }
+
+    private static String normalizeCurrency(@Nullable String raw, String fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        return raw.trim().toUpperCase(java.util.Locale.ROOT);
     }
 }

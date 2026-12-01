@@ -14,7 +14,7 @@ if [ -z "$JAVA_HOME_25" ] || [ ! -x "$JAVA_HOME_25/bin/jlink" ]; then
 fi
 echo "==> Using OpenJDK 25: $JAVA_HOME_25"
 
-echo "==> Building PharmaFlow production Spring Boot JAR (with Spring AOT)..."
+echo "==> Building NepalPharma production Spring Boot JAR (with Spring AOT)..."
 (
   cd "$BACKEND_DIR"
   JAVA_HOME="$JAVA_HOME_25" ./mvnw clean compile spring-boot:process-aot package -DskipTests

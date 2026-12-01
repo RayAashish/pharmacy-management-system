@@ -10,7 +10,9 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -73,6 +75,15 @@ public class InventoryController {
     @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
     public InventoryDtos.StockAdjustmentDto adjustStock(@Valid @RequestBody InventoryDtos.StockAdjustmentRequest request) {
         return inventoryService.adjustStock(request);
+    }
+
+    @PutMapping("/batches/{batchId}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
+    public InventoryDtos.StockBatchDto updateBatch(
+            @PathVariable Long batchId,
+            @Valid @RequestBody InventoryDtos.UpdateBatchRequest request
+    ) {
+        return inventoryService.updateBatch(batchId, request);
     }
 
     @GetMapping("/latest-purchase-rates")

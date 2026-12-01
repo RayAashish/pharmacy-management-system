@@ -3,6 +3,7 @@ package com.raysi.pharmaflow.inventory.ocr;
 import com.raysi.pharmaflow.catalog.model.DosageForm;
 import com.raysi.pharmaflow.catalog.model.DrugSchedule;
 import com.raysi.pharmaflow.catalog.model.UnitType;
+import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
@@ -235,7 +236,8 @@ public final class InvoiceOcrDtos {
             @Nullable BigDecimal amountPaid,
             @Nullable Integer creditDays,
             @Nullable LocalDate dueDate,
-            @Nullable @Size(max = 100) String paymentReference
+            @Nullable @Size(max = 100) String paymentReference,
+            @Nullable List<InventoryDtos.@Valid PurchasePaymentSplitRequest> paymentSplits
     ) {
         public CommitScannedPurchaseRequest(
                 UUID scanId,
@@ -247,7 +249,25 @@ public final class InvoiceOcrDtos {
                 List<CommitScannedLineRequest> items
         ) {
             this(scanId, supplierId, createNewSupplierName, invoiceNumber, invoiceDate, notes, items,
-                    null, null, null, null, null);
+                    null, null, null, null, null, null);
+        }
+
+        public CommitScannedPurchaseRequest(
+                @Nullable UUID scanId,
+                @Nullable Long supplierId,
+                @Nullable String createNewSupplierName,
+                String invoiceNumber,
+                LocalDate invoiceDate,
+                @Nullable String notes,
+                List<CommitScannedLineRequest> items,
+                @Nullable String paymentMode,
+                @Nullable BigDecimal amountPaid,
+                @Nullable Integer creditDays,
+                @Nullable LocalDate dueDate,
+                @Nullable String paymentReference
+        ) {
+            this(scanId, supplierId, createNewSupplierName, invoiceNumber, invoiceDate, notes, items,
+                    paymentMode, amountPaid, creditDays, dueDate, paymentReference, null);
         }
     }
 }

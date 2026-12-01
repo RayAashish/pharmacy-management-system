@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "PharmaFlow Control",
+  "productName": "NepalPharma Control",
   "version": "1.0.0",
   "identifier": "com.raysi.pharmaflow.admin",
   "build": {
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "PharmaFlow Control",
+        "title": "NepalPharma Control",
         "width": 1280,
         "height": 820,
         "minWidth": 380,

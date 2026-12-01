@@ -155,7 +155,7 @@ public class InsightsServiceImpl implements InsightsService {
                 FROM customer_credit_payments
                 WHERE tenant_id = ?
                   AND COALESCE(transaction_type, 'REPAYMENT') = 'REPAYMENT'
-                  AND payment_mode IN ('CASH', 'QR_DIGITAL', 'CARD')
+                  AND payment_mode IN ('CASH', 'QR_DIGITAL', 'CARD', 'BANK_TRANSFER', 'CHEQUE', 'UPI_ONLINE', 'FONEPAY_QR')
                   AND created_at >= ?
                   AND created_at < ?
                 GROUP BY payment_mode
@@ -168,7 +168,109 @@ public class InsightsServiceImpl implements InsightsService {
         BigDecimal khataCashCollected = khataByMode.getOrDefault("CASH", ZERO);
         BigDecimal khataDigitalCollected = khataByMode.getOrDefault("QR_DIGITAL", ZERO)
                 .add(khataByMode.getOrDefault("CARD", ZERO))
+                .add(khataByMode.getOrDefault("BANK_TRANSFER", ZERO))
+                .add(khataByMode.getOrDefault("CHEQUE", ZERO))
+                .add(khataByMode.getOrDefault("UPI_ONLINE", ZERO))
+                .add(khataByMode.getOrDefault("FONEPAY_QR", ZERO))
                 .setScale(2, RoundingMode.HALF_UP);
+
+        // 3b. Dual-currency cash drawer tally (NPR vs INR physical notes)
+        record CashBillRow(
+                BigDecimal nprCash,
+                BigDecimal inrCash,
+                BigDecimal inrBaseEquiv,
+                BigDecimal changeBase,
+                String changeCurrency,
+                BigDecimal changeGivenAmt
+        ) {}
+        Map<Long, BigDecimal[]> billCashAcc = new LinkedHashMap<>();
+        Map<Long, String> billChangeCurr = new HashMap<>();
+        Map<Long, BigDecimal> billChangeAmt = new HashMap<>();
+        Map<Long, BigDecimal> billChangeBase = new HashMap<>();
+        jdbcTemplate.query(
+                """
+                SELECT bp.bill_id,
+                       bp.tender_currency,
+                       bp.tender_amount,
+                       bp.amount,
+                       sb.change_amount,
+                       COALESCE(sb.change_given_currency, 'NPR') AS change_given_currency,
+                       COALESCE(sb.change_given_amount, sb.change_amount) AS change_given_amount
+                FROM bill_payments bp
+                JOIN sales_bills sb ON sb.id = bp.bill_id AND sb.tenant_id = bp.tenant_id
+                WHERE sb.tenant_id = ?
+                  AND sb.status = 'FINALIZED'
+                  AND bp.payment_mode = 'CASH'
+                  AND COALESCE(sb.finalized_at, sb.created_at) >= ?
+                  AND COALESCE(sb.finalized_at, sb.created_at) < ?
+                """,
+                rs -> {
+                    long billId = rs.getLong("bill_id");
+                    BigDecimal[] acc = billCashAcc.computeIfAbsent(billId, ignored -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO});
+                    String curr = rs.getString("tender_currency");
+                    BigDecimal tenderAmt = scale2(rs.getBigDecimal("tender_amount"));
+                    BigDecimal baseAmt = scale2(rs.getBigDecimal("amount"));
+                    if ("INR".equalsIgnoreCase(curr)) {
+                        acc[1] = acc[1].add(tenderAmt);
+                        acc[2] = acc[2].add(baseAmt);
+                    } else {
+                        acc[0] = acc[0].add(baseAmt);
+                    }
+                    billChangeCurr.put(billId, rs.getString("change_given_currency"));
+                    billChangeAmt.put(billId, scale2(rs.getBigDecimal("change_given_amount")));
+                    billChangeBase.put(billId, scale2(rs.getBigDecimal("change_amount")));
+                },
+                tenantId, startTs, endTs
+        );
+
+        BigDecimal nprCashNetFromSales = BigDecimal.ZERO;
+        BigDecimal inrCashNetFromSales = BigDecimal.ZERO;
+        for (Map.Entry<Long, BigDecimal[]> entry : billCashAcc.entrySet()) {
+            long billId = entry.getKey();
+            BigDecimal[] acc = entry.getValue();
+            BigDecimal billNpr = acc[0];
+            BigDecimal billInr = acc[1];
+            BigDecimal totalCashBaseEquiv = billNpr.add(acc[2]);
+            BigDecimal chgBase = billChangeBase.getOrDefault(billId, ZERO).min(totalCashBaseEquiv);
+            String chgCurr = billChangeCurr.getOrDefault(billId, "NPR");
+            BigDecimal chgAmt = billChangeAmt.getOrDefault(billId, ZERO);
+            if ("INR".equalsIgnoreCase(chgCurr) && chgAmt.compareTo(BigDecimal.ZERO) > 0) {
+                inrCashNetFromSales = inrCashNetFromSales.add(billInr.subtract(chgAmt.min(billInr)));
+                nprCashNetFromSales = nprCashNetFromSales.add(billNpr);
+            } else {
+                inrCashNetFromSales = inrCashNetFromSales.add(billInr);
+                nprCashNetFromSales = nprCashNetFromSales.add(billNpr.subtract(chgBase));
+            }
+        }
+
+        // 3c. Wholesale purchase & supplier settlement outflows (Cash vs Bank/Cheque/QR)
+        Map<String, BigDecimal> purchaseOutflows = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                """
+                SELECT payment_mode, COALESCE(SUM(amount), 0) AS total_outflow
+                FROM (
+                    SELECT payment_mode, amount
+                    FROM purchase_payment_splits
+                    WHERE tenant_id = ? AND paid_at >= ? AND paid_at < ?
+                    UNION ALL
+                    SELECT payment_mode, amount
+                    FROM supplier_settlement_splits
+                    WHERE tenant_id = ? AND paid_at >= ? AND paid_at < ?
+                ) all_splits
+                GROUP BY payment_mode
+                """,
+                rs -> {
+                    purchaseOutflows.put(rs.getString("payment_mode"), scale2(rs.getBigDecimal("total_outflow")));
+                },
+                tenantId, startTs, endTs, tenantId, startTs, endTs
+        );
+        BigDecimal purchaseCashOutflow = purchaseOutflows.getOrDefault("CASH", ZERO);
+        BigDecimal purchaseBankOutflow = purchaseOutflows.entrySet().stream()
+                .filter(e -> !"CASH".equalsIgnoreCase(e.getKey()))
+                .map(Map.Entry::getValue)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal purchaseTotalPaidOutflow = purchaseCashOutflow.add(purchaseBankOutflow).setScale(2, RoundingMode.HALF_UP);
 
         BigDecimal cashSalesGross = grossByMode.getOrDefault("CASH", ZERO);
         BigDecimal cardSalesGross = grossByMode.getOrDefault("CARD", ZERO);
@@ -187,6 +289,9 @@ public class InsightsServiceImpl implements InsightsService {
         BigDecimal netCashInHand = cashSalesGross.add(khataCashCollected).subtract(cashRefunds).setScale(2, RoundingMode.HALF_UP);
         BigDecimal bankDigitalSettlement = cardSalesGross.add(qrSalesGross).add(khataDigitalCollected).subtract(digitalRefunds)
                 .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal netOperatingCashInHand = netCashInHand.subtract(purchaseCashOutflow).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal nprCashInDrawer = nprCashNetFromSales.add(khataCashCollected).subtract(cashRefunds).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal inrCashInDrawer = inrCashNetFromSales.setScale(2, RoundingMode.HALF_UP);
 
         List<InsightsDtos.PaymentBreakdownRowDto> paymentBreakdown = List.of(
                 buildPaymentRow("CASH", "Cash Counter", cashSalesGross, cashRefunds, txCountByMode.getOrDefault("CASH", 0L), grossRevenue),
@@ -670,7 +775,13 @@ public class InsightsServiceImpl implements InsightsService {
                 refillsDueCount,
                 totalDistributorPayables,
                 payablesDueNext7Days,
-                totalCustomerReceivables
+                totalCustomerReceivables,
+                purchaseCashOutflow,
+                purchaseBankOutflow,
+                purchaseTotalPaidOutflow,
+                netOperatingCashInHand,
+                nprCashInDrawer,
+                inrCashInDrawer
         );
     }
 

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { STORAGE_KEYS } from '../platform/contracts';
+import { REQUIRE_HOST_SWITCH_AUTH } from '../config/appTarget';
 import { storageAdapter } from '../platform/storage';
 import {
   DesktopConnectionMode,
@@ -49,8 +50,8 @@ export const DesktopConnectionModal: React.FC<DesktopConnectionModalProps> = ({
   onStatusChanged,
   onClose,
 }) => {
-  // Security Gate state (always starts locked)
-  const [unlocked, setUnlocked] = useState(false);
+  // Security Gate is disabled by default (enable via VITE_REQUIRE_HOST_SWITCH_AUTH=true)
+  const [unlocked, setUnlocked] = useState(!REQUIRE_HOST_SWITCH_AUTH);
   const [authUsername, setAuthUsername] = useState(currentUsername ?? 'admin');
   const [authMode, setAuthMode] = useState<'password' | 'pin'>('password');
   const [authSecret, setAuthSecret] = useState('');
@@ -242,7 +243,7 @@ export const DesktopConnectionModal: React.FC<DesktopConnectionModalProps> = ({
       await printRawEscPos(
         selectedPrinter || null,
         [
-          'PHARMAFLOW THERMAL PRINT TEST',
+          'NEPALPHARMA THERMAL PRINT TEST',
           '--------------------------------',
           'macOS CUPS ESC/POS Raw Dispatch',
           'Width: 80MM · Status: OK',
@@ -276,7 +277,7 @@ export const DesktopConnectionModal: React.FC<DesktopConnectionModalProps> = ({
             )}
             <h3 className="text-sm font-semibold text-[#0F172A]">
               {unlocked
-                ? 'macOS Desktop Server & Thermal Printer Setup'
+                ? 'NepalPharma Server & Thermal Printer Setup'
                 : 'Protected Host & Server Configuration'}
             </h3>
           </div>

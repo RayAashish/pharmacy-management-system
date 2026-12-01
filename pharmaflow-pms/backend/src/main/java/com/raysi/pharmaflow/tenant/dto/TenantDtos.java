@@ -4,12 +4,14 @@ import com.raysi.pharmaflow.tenant.model.CalendarMode;
 import com.raysi.pharmaflow.tenant.model.PaperSize;
 import com.raysi.pharmaflow.tenant.model.TerminalType;
 import com.raysi.pharmaflow.tenant.model.UserRole;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.jspecify.annotations.Nullable;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -135,7 +137,14 @@ public final class TenantDtos {
             String fiscalYearCode,
             String currencySymbol,
             Instant updatedAt,
-            boolean autoRefillRemindersEnabled
+            boolean autoRefillRemindersEnabled,
+            String baseCurrency,
+            boolean secondaryCurrencyEnabled,
+            String secondaryCurrencyCode,
+            String fxRateMode,
+            BigDecimal officialPeggedRate,
+            BigDecimal customFxRate,
+            boolean allowCashierFxOverride
     ) {
         public StoreSettingsDto(
                 UUID tenantId,
@@ -159,7 +168,38 @@ public final class TenantDtos {
             this(
                     tenantId, tenantSlug, storeName, legalName, tagline, logoUrl, licenseNumber,
                     taxRegistrationNo, address, phone, email, receiptFooter, receiptPaperSize,
-                    calendarMode, fiscalYearCode, currencySymbol, updatedAt, false
+                    calendarMode, fiscalYearCode, currencySymbol, updatedAt, false,
+                    "NPR", true, "INR", "PEGGED_OFFICIAL",
+                    new BigDecimal("1.6000"), new BigDecimal("1.6000"), true
+            );
+        }
+
+        public StoreSettingsDto(
+                UUID tenantId,
+                String tenantSlug,
+                String storeName,
+                String legalName,
+                String tagline,
+                String logoUrl,
+                String licenseNumber,
+                String taxRegistrationNo,
+                String address,
+                String phone,
+                String email,
+                String receiptFooter,
+                PaperSize receiptPaperSize,
+                CalendarMode calendarMode,
+                String fiscalYearCode,
+                String currencySymbol,
+                Instant updatedAt,
+                boolean autoRefillRemindersEnabled
+        ) {
+            this(
+                    tenantId, tenantSlug, storeName, legalName, tagline, logoUrl, licenseNumber,
+                    taxRegistrationNo, address, phone, email, receiptFooter, receiptPaperSize,
+                    calendarMode, fiscalYearCode, currencySymbol, updatedAt, autoRefillRemindersEnabled,
+                    "NPR", true, "INR", "PEGGED_OFFICIAL",
+                    new BigDecimal("1.6000"), new BigDecimal("1.6000"), true
             );
         }
     }
@@ -180,7 +220,14 @@ public final class TenantDtos {
             @NotBlank @Size(max = 24) String fiscalYearCode,
             @NotBlank @Size(max = 12) String currencySymbol,
             @Nullable Boolean autoRefillRemindersEnabled,
-            @Nullable String currentPassword
+            @Nullable String currentPassword,
+            @Nullable @Size(max = 8) String baseCurrency,
+            @Nullable Boolean secondaryCurrencyEnabled,
+            @Nullable @Size(max = 8) String secondaryCurrencyCode,
+            @Nullable @Size(max = 24) String fxRateMode,
+            @Nullable @DecimalMin("0.0001") BigDecimal officialPeggedRate,
+            @Nullable @DecimalMin("0.0001") BigDecimal customFxRate,
+            @Nullable Boolean allowCashierFxOverride
     ) {
         public UpdateStoreSettingsRequest(
                 String storeName,
@@ -201,10 +248,60 @@ public final class TenantDtos {
             this(
                     storeName, legalName, tagline, logoUrl, licenseNumber, taxRegistrationNo,
                     address, phone, email, receiptFooter, receiptPaperSize, calendarMode,
-                    fiscalYearCode, currencySymbol, null, null
+                    fiscalYearCode, currencySymbol, null, null,
+                    null, null, null, null, null, null, null
+            );
+        }
+
+        public UpdateStoreSettingsRequest(
+                String storeName,
+                String legalName,
+                String tagline,
+                String logoUrl,
+                String licenseNumber,
+                String taxRegistrationNo,
+                String address,
+                String phone,
+                String email,
+                String receiptFooter,
+                PaperSize receiptPaperSize,
+                CalendarMode calendarMode,
+                String fiscalYearCode,
+                String currencySymbol,
+                @Nullable Boolean autoRefillRemindersEnabled,
+                @Nullable String currentPassword
+        ) {
+            this(
+                    storeName, legalName, tagline, logoUrl, licenseNumber, taxRegistrationNo,
+                    address, phone, email, receiptFooter, receiptPaperSize, calendarMode,
+                    fiscalYearCode, currencySymbol, autoRefillRemindersEnabled, currentPassword,
+                    null, null, null, null, null, null, null
             );
         }
     }
+
+    public record UpdateExchangeRateRequest(
+            @NotBlank @Size(max = 8) String baseCurrency,
+            boolean secondaryCurrencyEnabled,
+            @NotBlank @Size(max = 8) String secondaryCurrencyCode,
+            @NotBlank @Size(max = 24) String fxRateMode,
+            @NotNull @DecimalMin("0.0001") BigDecimal officialPeggedRate,
+            @NotNull @DecimalMin("0.0001") BigDecimal customFxRate,
+            boolean allowCashierFxOverride,
+            @Nullable @Size(max = 300) String reason
+    ) {}
+
+    public record LiveFxRateResponse(
+            String fromCurrency,
+            String toCurrency,
+            BigDecimal rate,
+            BigDecimal officialPeggedRate,
+            BigDecimal customFxRate,
+            String activeMode,
+            boolean liveFetched,
+            Instant fetchedAt,
+            String note
+    ) {}
 
     public record CreateUserRequest(
             @NotBlank @Size(min = 3, max = 64) String username,

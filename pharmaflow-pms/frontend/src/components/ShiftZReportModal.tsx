@@ -23,8 +23,10 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
   const [paperSize, setPaperSize] = useState<PaperSize>('80MM');
 
   const [openingFloat, setOpeningFloat] = useState('1000.00');
+  const [openingInrFloat, setOpeningInrFloat] = useState('0.00');
   const [openNotes, setOpenNotes] = useState('');
   const [countedCash, setCountedCash] = useState('');
+  const [countedInrCash, setCountedInrCash] = useState('');
   const [closeNotes, setCloseNotes] = useState('');
 
   const [busy, setBusy] = useState(false);
@@ -40,6 +42,7 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
       setShifts(history);
       if (active.activeShift) {
         setCountedCash(active.activeShift.expectedCash.toFixed(2));
+        setCountedInrCash((active.activeShift.expectedInrCash ?? 0).toFixed(2));
       }
       setPaperSize(active.storeSettings.receiptPaperSize);
     } catch (err) {
@@ -56,7 +59,11 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      await pharmaApi.openShift(Number.parseFloat(openingFloat) || 0, openNotes.trim());
+      await pharmaApi.openShift(
+        Number.parseFloat(openingFloat) || 0,
+        openNotes.trim(),
+        Number.parseFloat(openingInrFloat) || 0
+      );
       setOpenNotes('');
       await loadData();
       onShiftChanged();
@@ -76,7 +83,8 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
       const closed = await pharmaApi.closeShift(
         status.activeShift.id,
         Number.parseFloat(countedCash) || 0,
-        closeNotes.trim()
+        closeNotes.trim(),
+        Number.parseFloat(countedInrCash) || 0
       );
       setSelectedReport(closed);
       setCloseNotes('');
@@ -97,10 +105,14 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
     });
   };
 
-  const currency = status?.storeSettings.currencySymbol || '$';
+  const currency = status?.storeSettings.currencySymbol || 'Rs';
+  const secondaryCurrencyEnabled = status?.storeSettings.secondaryCurrencyEnabled !== false;
   const activeShift = status?.activeShift;
   const previewVariance = activeShift
     ? round2((Number.parseFloat(countedCash) || 0) - activeShift.expectedCash)
+    : 0;
+  const previewInrVariance = activeShift
+    ? round2((Number.parseFloat(countedInrCash) || 0) - (activeShift.expectedInrCash ?? 0))
     : 0;
 
   return (
@@ -228,20 +240,60 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
                       <span>-{formatMoney(selectedReport.cashRefundsTotal, currency)}</span>
                     </div>
                     <div className="flex justify-between font-bold pt-1 border-t border-[#CBD5E1]">
-                      <span>EXPECTED DRAWER CASH</span>
+                      <span>EXPECTED NPR DRAWER CASH</span>
                       <span>{formatMoney(selectedReport.expectedCash, currency)}</span>
                     </div>
                     {selectedReport.countedCash != null && (
                       <>
                         <div className="flex justify-between">
-                          <span>Actual Counted Cash</span>
+                          <span>Actual Counted NPR Cash</span>
                           <span>{formatMoney(selectedReport.countedCash, currency)}</span>
                         </div>
                         <div className="flex justify-between font-bold">
-                          <span>Cash Over / Short Variance</span>
+                          <span>NPR Cash Variance</span>
                           <span>{formatMoney(selectedReport.cashVariance ?? 0, currency)}</span>
                         </div>
                       </>
+                    )}
+                    {((selectedReport.openingInrFloat ?? 0) > 0 ||
+                      (selectedReport.inrCashReceivedTotal ?? 0) > 0 ||
+                      (selectedReport.expectedInrCash ?? 0) > 0 ||
+                      (selectedReport.countedInrCash ?? 0) > 0) && (
+                      <div className="mt-2 pt-2 border-t border-dashed border-[#CBD5E1] space-y-0.5 text-[#0F766E]">
+                        <div className="font-sans text-[10px] font-semibold uppercase">
+                          INR Cross-Border Cash Drawer
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Opening INR Float</span>
+                          <span>INR {(selectedReport.openingInrFloat ?? 0).toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>(+) INR Cash Collected</span>
+                          <span>INR {(selectedReport.inrCashReceivedTotal ?? 0).toFixed(2)}</span>
+                        </div>
+                        {(selectedReport.inrChangeReturnedTotal ?? 0) > 0 && (
+                          <div className="flex justify-between text-[#B91C1C]">
+                            <span>(-) INR Change Returned</span>
+                            <span>-INR {(selectedReport.inrChangeReturnedTotal ?? 0).toFixed(2)}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between font-bold">
+                          <span>EXPECTED INR DRAWER</span>
+                          <span>INR {(selectedReport.expectedInrCash ?? 0).toFixed(2)}</span>
+                        </div>
+                        {selectedReport.countedInrCash != null && (
+                          <>
+                            <div className="flex justify-between">
+                              <span>Counted INR Cash</span>
+                              <span>INR {selectedReport.countedInrCash.toFixed(2)}</span>
+                            </div>
+                            <div className="flex justify-between font-bold">
+                              <span>INR Variance</span>
+                              <span>INR {(selectedReport.inrCashVariance ?? 0).toFixed(2)}</span>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -298,9 +350,27 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
                         <span>-{formatMoney(activeShift.cashRefundsTotal, currency)}</span>
                       </div>
                       <div className="flex justify-between pt-1.5 border-t border-[#E2E8F0] font-bold text-[#0F172A]">
-                        <span>Expected Cash</span>
+                        <span>Expected NPR Cash</span>
                         <span>{formatMoney(activeShift.expectedCash, currency)}</span>
                       </div>
+                      {((activeShift.openingInrFloat ?? 0) > 0 ||
+                        (activeShift.expectedInrCash ?? 0) > 0 ||
+                        (activeShift.inrCashReceivedTotal ?? 0) > 0 ||
+                        secondaryCurrencyEnabled) && (
+                        <div className="pt-1.5 mt-1 border-t border-dashed border-[#CBD5E1] text-[11px] space-y-0.5 text-[#0F766E]">
+                          <div className="flex justify-between">
+                            <span>INR Float / Collected</span>
+                            <span>
+                              INR {(activeShift.openingInrFloat ?? 0).toFixed(2)} / +
+                              {(activeShift.inrCashReceivedTotal ?? 0).toFixed(2)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between font-bold">
+                            <span>Expected INR Drawer</span>
+                            <span>INR {(activeShift.expectedInrCash ?? 0).toFixed(2)}</span>
+                          </div>
+                        </div>
+                      )}
                       <div className="flex justify-between text-[11px] text-[#64748B] pt-1">
                         <span>QR / Card / Credit</span>
                         <span>
@@ -311,31 +381,61 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
                       </div>
                     </div>
 
-                    <div>
-                      <label className="block font-medium text-[#334155] mb-1">
-                        Actual Counted Drawer Cash *
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        required
-                        value={countedCash}
-                        onChange={(e) => setCountedCash(e.target.value)}
-                        className="w-full px-3 py-1.5 font-mono-num text-sm border border-[#CBD5E1] rounded bg-white"
-                      />
-                      <div
-                        className={`mt-1 font-mono-num text-[11px] font-semibold ${
-                          previewVariance === 0
-                            ? 'text-[#047857]'
-                            : previewVariance > 0
-                              ? 'text-[#B45309]'
-                              : 'text-[#B91C1C]'
-                        }`}
-                      >
-                        Variance: {previewVariance >= 0 ? '+' : ''}
-                        {formatMoney(previewVariance, currency)}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-medium text-[#334155] mb-1">
+                          Counted NPR Cash *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          required
+                          value={countedCash}
+                          onChange={(e) => setCountedCash(e.target.value)}
+                          className="w-full px-3 py-1.5 font-mono-num text-sm border border-[#CBD5E1] rounded bg-white"
+                        />
+                        <div
+                          className={`mt-1 font-mono-num text-[11px] font-semibold ${
+                            previewVariance === 0
+                              ? 'text-[#047857]'
+                              : previewVariance > 0
+                                ? 'text-[#B45309]'
+                                : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          Var: {previewVariance >= 0 ? '+' : ''}
+                          {formatMoney(previewVariance, currency)}
+                        </div>
                       </div>
+
+                      {secondaryCurrencyEnabled && (
+                        <div>
+                          <label className="block font-medium text-[#334155] mb-1">
+                            Counted INR Cash
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={countedInrCash}
+                            onChange={(e) => setCountedInrCash(e.target.value)}
+                            className="w-full px-3 py-1.5 font-mono-num text-sm border border-[#CBD5E1] rounded bg-white"
+                          />
+                          <div
+                            className={`mt-1 font-mono-num text-[11px] font-semibold ${
+                              previewInrVariance === 0
+                                ? 'text-[#047857]'
+                                : previewInrVariance > 0
+                                  ? 'text-[#B45309]'
+                                  : 'text-[#B91C1C]'
+                            }`}
+                          >
+                            INR Var: {previewInrVariance >= 0 ? '+' : ''}INR{' '}
+                            {previewInrVariance.toFixed(2)}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -364,19 +464,36 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
                     <p className="text-[11px] text-[#64748B]">
                       Record opening cash float for <strong>{status?.currentTerminal.displayName}</strong> before taking payments.
                     </p>
-                    <div>
-                      <label className="block font-medium text-[#334155] mb-1">
-                        Opening Cash Float ({currency}) *
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        required
-                        value={openingFloat}
-                        onChange={(e) => setOpeningFloat(e.target.value)}
-                        className="w-full px-3 py-1.5 font-mono-num text-sm border border-[#CBD5E1] rounded bg-white"
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-medium text-[#334155] mb-1">
+                          Opening NPR Float ({currency}) *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          required
+                          value={openingFloat}
+                          onChange={(e) => setOpeningFloat(e.target.value)}
+                          className="w-full px-3 py-1.5 font-mono-num text-sm border border-[#CBD5E1] rounded bg-white"
+                        />
+                      </div>
+                      {secondaryCurrencyEnabled && (
+                        <div>
+                          <label className="block font-medium text-[#334155] mb-1">
+                            Opening INR Float (INR)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={openingInrFloat}
+                            onChange={(e) => setOpeningInrFloat(e.target.value)}
+                            className="w-full px-3 py-1.5 font-mono-num text-sm border border-[#CBD5E1] rounded bg-white"
+                          />
+                        </div>
+                      )}
                     </div>
                     <div>
                       <label className="block font-medium text-[#334155] mb-1">Shift Note</label>
@@ -435,6 +552,8 @@ export const ShiftZReportModal: React.FC<ShiftZReportModalProps> = ({
                                 sh.cashVariance ?? 0,
                                 currency
                               )})`}
+                            {((sh.expectedInrCash ?? 0) > 0 || (sh.inrCashReceivedTotal ?? 0) > 0) &&
+                              ` · INR Drawer ${(sh.expectedInrCash ?? 0).toFixed(2)}`}
                           </div>
                         </div>
                         <button

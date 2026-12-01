@@ -77,6 +77,36 @@ public final class InventoryDtos {
         }
     }
 
+    public record UpdateSupplierRequest(
+            @NotBlank @Size(max = 160) String name,
+            @Size(max = 120) String contactPerson,
+            @Size(max = 60) String phone,
+            @Size(max = 80) String taxId,
+            @Size(max = 250) String address,
+            @Min(0) int defaultCreditDays,
+            @Nullable @Size(max = 60) String gstVatNumber,
+            @Nullable @Size(max = 255) String bankOrUpiDetails,
+            boolean active,
+            @Nullable @Size(max = 300) String reason
+    ) {}
+
+    public record UpdateBatchRequest(
+            @NotBlank @Size(max = 64) String batchNumber,
+            @NotNull LocalDate expiryDate,
+            @NotNull @DecimalMin("0.00") BigDecimal mrpPerPack,
+            @NotNull @DecimalMin("0.00") BigDecimal purchaseRatePerPack,
+            @Nullable @Size(max = 300) String reason
+    ) {}
+
+    public record UpdatePurchaseMetadataRequest(
+            @NotBlank @Size(max = 80) String invoiceNumber,
+            @NotNull LocalDate invoiceDate,
+            @Min(0) int creditDays,
+            @Nullable LocalDate dueDate,
+            @Size(max = 400) String notes,
+            @Nullable @Size(max = 300) String reason
+    ) {}
+
     public record StockBatchDto(
             Long id,
             Long itemId,
@@ -162,6 +192,25 @@ public final class InventoryDtos {
             @NotNull @DecimalMin("0.00") BigDecimal mrpPerPack
     ) {}
 
+    public record PurchasePaymentSplitRequest(
+            @NotBlank @Size(max = 32) String paymentMode,
+            @NotNull @DecimalMin("0.01") BigDecimal amount,
+            @Nullable @Size(max = 120) String referenceNumber,
+            @Nullable LocalDate chequeDate,
+            @Nullable @Size(max = 400) String notes
+    ) {}
+
+    public record PurchasePaymentSplitDto(
+            UUID id,
+            String paymentMode,
+            BigDecimal amount,
+            @Nullable String referenceNumber,
+            @Nullable LocalDate chequeDate,
+            @Nullable String notes,
+            Instant paidAt,
+            String recordedByUsername
+    ) {}
+
     public record CreatePurchaseInvoiceRequest(
             @NotNull Long supplierId,
             @NotBlank @Size(max = 80) String invoiceNumber,
@@ -172,7 +221,8 @@ public final class InventoryDtos {
             @Nullable @DecimalMin("0.00") BigDecimal amountPaid,
             @Nullable Integer creditDays,
             @Nullable LocalDate dueDate,
-            @Nullable @Size(max = 100) String paymentReference
+            @Nullable @Size(max = 100) String paymentReference,
+            @Nullable List<@Valid PurchasePaymentSplitRequest> paymentSplits
     ) {
         public CreatePurchaseInvoiceRequest(
                 Long supplierId,
@@ -182,7 +232,23 @@ public final class InventoryDtos {
                 List<CreatePurchaseLineRequest> items
         ) {
             this(supplierId, invoiceNumber, invoiceDate, notes, items,
-                    null, null, null, null, null);
+                    null, null, null, null, null, null);
+        }
+
+        public CreatePurchaseInvoiceRequest(
+                Long supplierId,
+                String invoiceNumber,
+                LocalDate invoiceDate,
+                String notes,
+                List<CreatePurchaseLineRequest> items,
+                @Nullable String paymentMode,
+                @Nullable BigDecimal amountPaid,
+                @Nullable Integer creditDays,
+                @Nullable LocalDate dueDate,
+                @Nullable String paymentReference
+        ) {
+            this(supplierId, invoiceNumber, invoiceDate, notes, items,
+                    paymentMode, amountPaid, creditDays, dueDate, paymentReference, null);
         }
     }
 
@@ -224,7 +290,8 @@ public final class InventoryDtos {
             BigDecimal balancePayable,
             int creditDays,
             @Nullable LocalDate dueDate,
-            @Nullable String paymentReference
+            @Nullable String paymentReference,
+            List<PurchasePaymentSplitDto> paymentSplits
     ) {
         public PurchaseInvoiceDto(
                 Long id,
@@ -243,7 +310,34 @@ public final class InventoryDtos {
         ) {
             this(id, supplierId, supplierName, invoiceNumber, invoiceDate, terminalCode, enteredByUsername,
                     notes, subtotal, taxAmount, totalAmount, createdAt, items,
-                    "UNPAID_CREDIT", "CREDIT", BigDecimal.ZERO, totalAmount, 30, null, null);
+                    "UNPAID_CREDIT", "CREDIT", BigDecimal.ZERO, totalAmount, 30, null, null, List.of());
+        }
+
+        public PurchaseInvoiceDto(
+                Long id,
+                Long supplierId,
+                String supplierName,
+                String invoiceNumber,
+                LocalDate invoiceDate,
+                String terminalCode,
+                String enteredByUsername,
+                String notes,
+                BigDecimal subtotal,
+                BigDecimal taxAmount,
+                BigDecimal totalAmount,
+                Instant createdAt,
+                List<PurchaseItemDto> items,
+                String paymentStatus,
+                @Nullable String paymentMode,
+                BigDecimal amountPaid,
+                BigDecimal balancePayable,
+                int creditDays,
+                @Nullable LocalDate dueDate,
+                @Nullable String paymentReference
+        ) {
+            this(id, supplierId, supplierName, invoiceNumber, invoiceDate, terminalCode, enteredByUsername,
+                    notes, subtotal, taxAmount, totalAmount, createdAt, items,
+                    paymentStatus, paymentMode, amountPaid, balancePayable, creditDays, dueDate, paymentReference, List.of());
         }
     }
 
@@ -399,12 +493,23 @@ public final class InventoryDtos {
     }
 
     public record RecordSupplierPaymentRequest(
-            @NotNull @DecimalMin("0.01") BigDecimal amount,
-            @NotBlank @Size(max = 30) String paymentMode,
+            @Nullable @DecimalMin("0.01") BigDecimal amount,
+            @Nullable @Size(max = 30) String paymentMode,
             @Nullable @Size(max = 100) String referenceNumber,
             @Nullable @Size(max = 400) String notes,
-            @Nullable Long targetPurchaseId
-    ) {}
+            @Nullable Long targetPurchaseId,
+            @Nullable List<@Valid PurchasePaymentSplitRequest> paymentSplits
+    ) {
+        public RecordSupplierPaymentRequest(
+                BigDecimal amount,
+                String paymentMode,
+                @Nullable String referenceNumber,
+                @Nullable String notes,
+                @Nullable Long targetPurchaseId
+        ) {
+            this(amount, paymentMode, referenceNumber, notes, targetPurchaseId, null);
+        }
+    }
 
     public record SupplierLedgerEntryDto(
             UUID id,
@@ -436,6 +541,16 @@ public final class InventoryDtos {
     public record RecordSupplierPaymentResponse(
             SupplierDto supplier,
             SupplierLedgerEntryDto ledgerEntry,
-            List<Long> settledPurchaseIds
-    ) {}
+            List<Long> settledPurchaseIds,
+            List<PurchasePaymentSplitDto> paymentSplits,
+            List<SupplierLedgerEntryDto> ledgerEntries
+    ) {
+        public RecordSupplierPaymentResponse(
+                SupplierDto supplier,
+                SupplierLedgerEntryDto ledgerEntry,
+                List<Long> settledPurchaseIds
+        ) {
+            this(supplier, ledgerEntry, settledPurchaseIds, List.of(), List.of(ledgerEntry));
+        }
+    }
 }

@@ -76,6 +76,24 @@ public class CounterShift {
     @Column(name = "credit_repayments_cash_total", nullable = false, precision = 12, scale = 2)
     private BigDecimal creditRepaymentsCashTotal = BigDecimal.ZERO;
 
+    @Column(name = "opening_inr_float", nullable = false, precision = 14, scale = 2)
+    private BigDecimal openingInrFloat = BigDecimal.ZERO;
+
+    @Column(name = "expected_inr_cash", nullable = false, precision = 14, scale = 2)
+    private BigDecimal expectedInrCash = BigDecimal.ZERO;
+
+    @Column(name = "counted_inr_cash", precision = 14, scale = 2)
+    private @Nullable BigDecimal countedInrCash;
+
+    @Column(name = "inr_cash_variance", precision = 14, scale = 2)
+    private @Nullable BigDecimal inrCashVariance;
+
+    @Column(name = "inr_cash_received_total", nullable = false, precision = 14, scale = 2)
+    private BigDecimal inrCashReceivedTotal = BigDecimal.ZERO;
+
+    @Column(name = "inr_change_returned_total", nullable = false, precision = 14, scale = 2)
+    private BigDecimal inrChangeReturnedTotal = BigDecimal.ZERO;
+
     @Column(name = "notes", nullable = false, length = 400)
     private String notes = "";
 
@@ -124,6 +142,18 @@ public class CounterShift {
     public void setCashRefundsTotal(BigDecimal cashRefundsTotal) { this.cashRefundsTotal = cashRefundsTotal; }
     public BigDecimal getCreditRepaymentsCashTotal() { return creditRepaymentsCashTotal; }
     public void setCreditRepaymentsCashTotal(BigDecimal creditRepaymentsCashTotal) { this.creditRepaymentsCashTotal = creditRepaymentsCashTotal; }
+    public BigDecimal getOpeningInrFloat() { return openingInrFloat; }
+    public void setOpeningInrFloat(BigDecimal openingInrFloat) { this.openingInrFloat = openingInrFloat; }
+    public BigDecimal getExpectedInrCash() { return expectedInrCash; }
+    public void setExpectedInrCash(BigDecimal expectedInrCash) { this.expectedInrCash = expectedInrCash; }
+    public @Nullable BigDecimal getCountedInrCash() { return countedInrCash; }
+    public void setCountedInrCash(@Nullable BigDecimal countedInrCash) { this.countedInrCash = countedInrCash; }
+    public @Nullable BigDecimal getInrCashVariance() { return inrCashVariance; }
+    public void setInrCashVariance(@Nullable BigDecimal inrCashVariance) { this.inrCashVariance = inrCashVariance; }
+    public BigDecimal getInrCashReceivedTotal() { return inrCashReceivedTotal; }
+    public void setInrCashReceivedTotal(BigDecimal inrCashReceivedTotal) { this.inrCashReceivedTotal = inrCashReceivedTotal; }
+    public BigDecimal getInrChangeReturnedTotal() { return inrChangeReturnedTotal; }
+    public void setInrChangeReturnedTotal(BigDecimal inrChangeReturnedTotal) { this.inrChangeReturnedTotal = inrChangeReturnedTotal; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
     public Instant getOpenedAt() { return openedAt; }

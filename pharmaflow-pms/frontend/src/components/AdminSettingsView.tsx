@@ -8,6 +8,8 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Globe2,
+  History,
   KeyRound,
   Lock,
   Monitor,
@@ -30,8 +32,11 @@ import { subscribeRealtime } from '../services/realtimeSync';
 import {
   AiScannerSettingsDto,
   AiScannerTestResponse,
+  AuditEntityType,
   BackupOverviewDto,
   CalendarMode,
+  EntityRevisionDto,
+  LiveFxRateResponse,
   PaperSize,
   StoreSettingsDto,
   TerminalDto,
@@ -39,6 +44,7 @@ import {
   UserAccountDto,
   UserRole,
 } from '../types';
+import { EntityHistoryDrawer } from './EntityHistoryDrawer';
 import { StoreLogo } from './StoreLogo';
 import { formatDualDate } from '../utils/dateCalendar';
 import { formatBytes } from '../utils/formatters';
@@ -124,6 +130,38 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const [resetConfirmPin, setResetConfirmPin] = useState('');
   const [resettingCredentials, setResettingCredentials] = useState(false);
 
+  // Multi-Currency NPR <-> INR FX Settings
+  const [fxBaseCurrency, setFxBaseCurrency] = useState(storeSettings.baseCurrency ?? 'NPR');
+  const [fxSecondaryEnabled, setFxSecondaryEnabled] = useState(
+    storeSettings.secondaryCurrencyEnabled !== false
+  );
+  const [fxSecondaryCode, setFxSecondaryCode] = useState(
+    storeSettings.secondaryCurrencyCode ?? 'INR'
+  );
+  const [fxMode, setFxMode] = useState<'PEGGED_OFFICIAL' | 'LIVE_AUTO' | 'CUSTOM' | string>(
+    storeSettings.fxRateMode ?? 'PEGGED_OFFICIAL'
+  );
+  const [fxOfficialRate, setFxOfficialRate] = useState(
+    String(storeSettings.officialPeggedRate ?? 1.6)
+  );
+  const [fxCustomRate, setFxCustomRate] = useState(String(storeSettings.customFxRate ?? 1.6));
+  const [fxAllowCashierOverride, setFxAllowCashierOverride] = useState(
+    storeSettings.allowCashierFxOverride !== false
+  );
+  const [fxReason, setFxReason] = useState('');
+  const [savingFx, setSavingFx] = useState(false);
+  const [fetchingLiveFx, setFetchingLiveFx] = useState(false);
+  const [liveFxResult, setLiveFxResult] = useState<LiveFxRateResponse | null>(null);
+
+  // Universal Audit History Drawer & Tenant-wide Recent Log
+  const [recentRevisions, setRecentRevisions] = useState<EntityRevisionDto[]>([]);
+  const [historyDrawer, setHistoryDrawer] = useState<{
+    entityType: AuditEntityType | string;
+    entityId: string | number;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+
   // Logo Uploader state
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
@@ -141,11 +179,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const loadAdminData = useCallback(async (opts?: { silent?: boolean }) => {
     const silent = opts?.silent === true;
     try {
-      const [bk, terms, usr, ai] = await Promise.all([
+      const [bk, terms, usr, ai, revPage] = await Promise.all([
         pharmaApi.getBackups(),
         pharmaApi.listTerminals(),
         pharmaApi.listUsers(),
         pharmaApi.getAiSettings().catch(() => null),
+        pharmaApi.getRecentRevisions(0, 20).catch(() => null),
       ]);
       setBackups(bk);
       setTerminals(terms);
@@ -157,6 +196,9 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           setAiEnabled(ai.aiScannerEnabled);
           setAiModel(ai.preferredVisionModel || 'gemini-3.5-flash');
         }
+      }
+      if (revPage) {
+        setRecentRevisions(revPage.content);
       }
     } catch (err) {
       if (!silent) {
@@ -174,6 +216,57 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
       void loadAdminData({ silent: true });
     });
   }, [loadAdminData]);
+
+  const handleFetchLiveFxRate = async () => {
+    setFetchingLiveFx(true);
+    setFeedback(null);
+    try {
+      const live = await pharmaApi.getLiveFxRate(fxSecondaryCode || 'INR', fxBaseCurrency || 'NPR');
+      setLiveFxResult(live);
+      if (live.liveFetched && live.rate > 0) {
+        setFxCustomRate(live.rate.toFixed(4));
+      }
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to fetch FX reference',
+      });
+    } finally {
+      setFetchingLiveFx(false);
+    }
+  };
+
+  const handleSaveFxSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingFx(true);
+    setFeedback(null);
+    try {
+      const updated = await pharmaApi.updateFxSettings({
+        baseCurrency: fxBaseCurrency.trim().toUpperCase() || 'NPR',
+        secondaryCurrencyEnabled: fxSecondaryEnabled,
+        secondaryCurrencyCode: fxSecondaryCode.trim().toUpperCase() || 'INR',
+        fxRateMode: fxMode,
+        officialPeggedRate: Number.parseFloat(fxOfficialRate) || 1.6,
+        customFxRate: Number.parseFloat(fxCustomRate) || 1.6,
+        allowCashierFxOverride: fxAllowCashierOverride,
+        reason: fxReason.trim() || null,
+      });
+      onSettingsUpdated(updated);
+      setFxReason('');
+      setFeedback({
+        kind: 'success',
+        text: `Updated Cross-Border Currency settings (${updated.secondaryCurrencyCode ?? 'INR'} -> ${updated.baseCurrency ?? 'NPR'} @ ${updated.fxRateMode}, audit logged).`,
+      });
+      await loadAdminData({ silent: true });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to save currency exchange settings',
+      });
+    } finally {
+      setSavingFx(false);
+    }
+  };
 
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
@@ -347,7 +440,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
       const updated = await pharmaApi.resetLogo();
       setForm((prev) => ({ ...prev, logoUrl: updated.logoUrl }));
       onSettingsUpdated(updated);
-      setFeedback({ kind: 'success', text: 'Restored default PharmaFlow geometric logo.' });
+      setFeedback({ kind: 'success', text: 'Restored default NepalPharma geometric logo.' });
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -600,14 +693,31 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 White-Label Store & Receipt Configuration
               </h2>
             </div>
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-medium cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{savingSettings ? 'Saving...' : 'Save Store Profile'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setHistoryDrawer({
+                    entityType: 'STORE_SETTINGS',
+                    entityId: storeSettings.tenantId,
+                    title: `Store Profile Audit · ${storeSettings.storeName}`,
+                    subtitle: `@${storeSettings.tenantSlug}`,
+                  })
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-xs font-medium text-[#0F766E] cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>History</span>
+              </button>
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-medium cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingSettings ? 'Saving...' : 'Save Store Profile'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -646,7 +756,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 <div className="min-w-0">
                   <div className="font-semibold text-[#0F172A]">Store Brand Logo</div>
                   <div className="text-[11px] font-mono-num text-[#64748B] truncate max-w-[260px]">
-                    {form.logoUrl === '/logo.svg' ? 'Default PharmaFlow clinical SVG mark' : form.logoUrl}
+                    {form.logoUrl === '/logo.svg' ? 'Default NepalPharma clinical SVG mark' : form.logoUrl}
                   </div>
                   <div className="text-[10px] text-[#64748B]">
                     PNG, JPG, SVG or WEBP up to 2 MB · Shown in header & printed 80mm/58mm/A4 receipts
@@ -1171,6 +1281,162 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         </div>
       </form>
 
+      {/* Cross-Border Multi-Currency & INR FX Configuration */}
+      <form
+        onSubmit={(e) => void handleSaveFxSettings(e)}
+        className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden"
+      >
+        <div className="px-4 py-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Globe2 className="w-4 h-4 text-[#0F766E]" />
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#334155]">
+                Cross-Border Currency &amp; INR ↔ NPR Exchange Rate
+              </h3>
+              <p className="text-[11px] text-[#64748B]">
+                Accept Indian Rupees (INR) alongside Nepali Rupees (NPR) on POS counters with separate drawer reconciliation
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() =>
+                setHistoryDrawer({
+                  entityType: 'EXCHANGE_RATE',
+                  entityId: storeSettings.tenantId,
+                  title: 'Exchange Rate Change Audit',
+                  subtitle: `${fxSecondaryCode} → ${fxBaseCurrency}`,
+                })
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[#0F766E] font-medium cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>FX History</span>
+            </button>
+            <button
+              type="button"
+              disabled={fetchingLiveFx}
+              onClick={() => void handleFetchLiveFxRate()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[#0F172A] font-medium cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-[#0F766E] ${fetchingLiveFx ? 'animate-spin' : ''}`} />
+              <span>{fetchingLiveFx ? 'Fetching...' : 'Fetch Latest Ongoing Rate'}</span>
+            </button>
+            <button
+              type="submit"
+              disabled={savingFx}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded bg-[#0F766E] hover:bg-[#115E59] text-white font-medium cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingFx ? 'Saving...' : 'Save FX Settings'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
+          <div className="md:col-span-2">
+            <label className="block font-medium text-[#334155] mb-1">Base Currency</label>
+            <input
+              type="text"
+              maxLength={8}
+              value={fxBaseCurrency}
+              onChange={(e) => setFxBaseCurrency(e.target.value.toUpperCase())}
+              className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block font-medium text-[#334155] mb-1">Secondary Currency</label>
+            <input
+              type="text"
+              maxLength={8}
+              value={fxSecondaryCode}
+              onChange={(e) => setFxSecondaryCode(e.target.value.toUpperCase())}
+              className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label className="block font-medium text-[#334155] mb-1">Active Exchange Mode</label>
+            <select
+              value={fxMode}
+              onChange={(e) => setFxMode(e.target.value)}
+              className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
+            >
+              <option value="PEGGED_OFFICIAL">PEGGED_OFFICIAL (NRB 1 INR = 1.60 NPR)</option>
+              <option value="LIVE_AUTO">LIVE_AUTO (Live Reference + 1.60 Fallback)</option>
+              <option value="CUSTOM">CUSTOM (Pharmacy Overridden Rate)</option>
+            </select>
+          </div>
+          <div className="md:col-span-2">
+            <label className="block font-medium text-[#334155] mb-1">Official Peg (1 INR =)</label>
+            <input
+              type="number"
+              min={0.01}
+              step="0.0001"
+              value={fxOfficialRate}
+              onChange={(e) => setFxOfficialRate(e.target.value)}
+              className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label className="block font-medium text-[#334155] mb-1">
+              Active / Custom Rate (1 INR = NPR)
+            </label>
+            <input
+              type="number"
+              min={0.01}
+              step="0.0001"
+              value={fxCustomRate}
+              onChange={(e) => setFxCustomRate(e.target.value)}
+              className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+            />
+          </div>
+
+          <div className="md:col-span-4 flex items-center gap-4 py-1">
+            <label className="flex items-center gap-2 font-medium text-[#0F172A] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fxSecondaryEnabled}
+                onChange={(e) => setFxSecondaryEnabled(e.target.checked)}
+                className="accent-[#0F766E]"
+              />
+              <span>Enable {fxSecondaryCode || 'INR'} on POS</span>
+            </label>
+            <label className="flex items-center gap-2 font-medium text-[#0F172A] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fxAllowCashierOverride}
+                onChange={(e) => setFxAllowCashierOverride(e.target.checked)}
+                className="accent-[#0F766E]"
+              />
+              <span>Allow Cashier POS Rate Edit</span>
+            </label>
+          </div>
+
+          <div className="md:col-span-8">
+            <input
+              type="text"
+              value={fxReason}
+              onChange={(e) => setFxReason(e.target.value)}
+              placeholder="Audit reason (optional, e.g. Updated custom border exchange rate)"
+              className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+            />
+          </div>
+
+          {liveFxResult && (
+            <div className="md:col-span-12 px-3 py-2 rounded border border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E] flex flex-wrap items-center justify-between gap-2 font-mono-num">
+              <span>
+                {liveFxResult.liveFetched ? 'LIVE MARKET RATE:' : 'FALLBACK RATE:'} 1{' '}
+                {liveFxResult.fromCurrency} = <strong>{liveFxResult.rate.toFixed(4)}</strong>{' '}
+                {liveFxResult.toCurrency}
+              </span>
+              <span className="font-sans text-[11px]">{liveFxResult.note}</span>
+            </div>
+          )}
+        </div>
+      </form>
+
       {/* Multi-Counter Terminals & RBAC Staff Management */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Terminals */}
@@ -1295,6 +1561,21 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHistoryDrawer({
+                              entityType: 'TERMINAL',
+                              entityId: t.id,
+                              title: `Terminal Audit · ${t.displayName}`,
+                              subtitle: t.code,
+                            })
+                          }
+                          title="Terminal Edit History"
+                          className="p-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F0FDFA] text-[#0F766E] cursor-pointer"
+                        >
+                          <History className="w-3 h-3" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -1508,6 +1789,21 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
+                          onClick={() =>
+                            setHistoryDrawer({
+                              entityType: 'STAFF_USER',
+                              entityId: u.id,
+                              title: `Staff Audit · @${u.username}`,
+                              subtitle: `${u.fullName} · ${u.role}`,
+                            })
+                          }
+                          title="Staff Edit History"
+                          className="p-1 rounded border border-[#CBD5E1] bg-white hover:bg-[#F0FDFA] text-[#0F766E] cursor-pointer"
+                        >
+                          <History className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openEditUser(u)}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium cursor-pointer"
                         >
@@ -1542,6 +1838,76 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             })}
           </div>
         </div>
+      </div>
+
+      {/* Tenant-Wide Recent Edit Audit Log */}
+      <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-[#0F766E]" />
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#334155]">
+              Universal Field-Level Edit Audit Feed ({recentRevisions.length})
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadAdminData()}
+            className="text-[11px] font-medium text-[#0F766E] hover:underline cursor-pointer"
+          >
+            Refresh Feed
+          </button>
+        </div>
+        {recentRevisions.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#64748B]">
+            No field-level edit revisions logged yet. Edits to Medicines, Batches, Suppliers, Purchases, Customers, Exchange Rates, Store Profile, Terminals, and Staff appear here.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#F1F5F9] max-h-72 overflow-y-auto text-xs">
+            {recentRevisions.map((rev) => (
+              <div
+                key={rev.id}
+                className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-[#F8FAFC]"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-[10px] font-semibold">
+                      {rev.entityType}
+                    </span>
+                    <span className="font-semibold text-[#0F172A]">{rev.entityLabel}</span>
+                    <span className="text-[10px] text-[#64748B] font-mono-num">
+                      {rev.actionType}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#64748B] font-mono-num mt-0.5 truncate">
+                    @{rev.changedByUsername}
+                    {rev.terminalName ? ` · ${rev.terminalName}` : ''} ·{' '}
+                    {rev.fieldDiffs.length > 0
+                      ? rev.fieldDiffs.map((d) => `${d.label}: ${d.oldValue} → ${d.newValue}`).join(' | ')
+                      : rev.changeReason || 'Snapshot captured'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-[10px] font-mono-num text-[#64748B]">
+                    {new Date(rev.changedAt).toLocaleString()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHistoryDrawer({
+                        entityType: rev.entityType,
+                        entityId: rev.entityId,
+                        title: `${rev.entityType} Audit · ${rev.entityLabel}`,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F0FDFA] text-[11px] font-medium text-[#0F766E] cursor-pointer"
+                  >
+                    Inspect
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Admin Re-Auth Staff Password / Quick PIN Reset Modal */}
@@ -1736,6 +2102,17 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {historyDrawer && (
+        <EntityHistoryDrawer
+          isOpen
+          onClose={() => setHistoryDrawer(null)}
+          entityType={historyDrawer.entityType}
+          entityId={historyDrawer.entityId}
+          title={historyDrawer.title}
+          subtitle={historyDrawer.subtitle}
+        />
       )}
     </div>
   );

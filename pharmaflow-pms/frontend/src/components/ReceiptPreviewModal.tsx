@@ -14,7 +14,7 @@ interface ReceiptPreviewModalProps {
 export const ReceiptPreviewModal: React.FC<ReceiptPreviewModalProps> = ({ bill, onClose }) => {
   const settings = bill.storeSettings;
   const [paperSize, setPaperSize] = useState<PaperSize>(settings.receiptPaperSize);
-  const currency = settings.currencySymbol || '$';
+  const currency = settings.currencySymbol || 'Rs';
   const dateDisplay = formatDualDate(bill.finalizedAt ?? bill.createdAt, settings.calendarMode);
 
   const handlePrint = useCallback(async () => {
@@ -241,18 +241,29 @@ export const ReceiptPreviewModal: React.FC<ReceiptPreviewModalProps> = ({ bill, 
               <div className={`${isA4 ? 'w-1/2 space-y-1 text-[11px]' : 'border-b border-dashed border-[#94A3B8] pb-2 mb-2 text-[10px]'}`}>
                 <div className="font-semibold uppercase text-[10px] text-[#475569]">Payment Tender</div>
                 {bill.payments.map((p) => (
-                  <div key={p.id} className="flex justify-between font-mono-num">
-                    <span>
-                      {p.paymentMode.replace('_', ' ')}
-                      {p.referenceNo ? ` (${p.referenceNo})` : ''}
-                    </span>
-                    <span>{formatMoney(p.amount, currency)}</span>
+                  <div key={p.id} className="font-mono-num">
+                    <div className="flex justify-between">
+                      <span>
+                        {p.paymentMode.replace('_', ' ')}
+                        {p.referenceNo ? ` (${p.referenceNo})` : ''}
+                      </span>
+                      <span>{formatMoney(p.amount, currency)}</span>
+                    </div>
+                    {p.tenderCurrency && p.tenderCurrency !== 'NPR' && p.tenderAmount != null && (
+                      <div className="text-[9px] text-[#0F766E]">
+                        Paid: {p.tenderCurrency} {p.tenderAmount.toFixed(2)} @ {(p.exchangeRateApplied ?? 1.6).toFixed(4)} = NPR {p.amount.toFixed(2)}
+                      </div>
+                    )}
                   </div>
                 ))}
                 {bill.changeAmount > 0 && (
                   <div className="flex justify-between font-mono-num font-semibold">
                     <span>Change Returned</span>
-                    <span>{formatMoney(bill.changeAmount, currency)}</span>
+                    <span>
+                      {bill.changeGivenCurrency === 'INR' && bill.changeGivenAmount != null
+                        ? `INR ${bill.changeGivenAmount.toFixed(2)} (eq. ${formatMoney(bill.changeAmount, currency)})`
+                        : formatMoney(bill.changeAmount, currency)}
+                    </span>
                   </div>
                 )}
               </div>
@@ -290,8 +301,9 @@ export const ReceiptPreviewModal: React.FC<ReceiptPreviewModalProps> = ({ bill, 
             )}
 
             {/* Footer */}
-            <div className="mt-4 pt-2 border-t border-dashed border-[#94A3B8] text-center text-[10px] text-[#475569]">
-              {settings.receiptFooter}
+            <div className="mt-4 pt-2 border-t border-dashed border-[#94A3B8] text-center text-[10px] text-[#475569] space-y-0.5">
+              <div>{settings.receiptFooter}</div>
+              <div className="text-[9px] text-[#64748B] font-medium">Powered by NepalPharma</div>
             </div>
           </div>
         </div>

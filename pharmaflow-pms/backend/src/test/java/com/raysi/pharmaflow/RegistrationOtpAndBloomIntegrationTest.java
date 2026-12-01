@@ -94,7 +94,7 @@ class RegistrationOtpAndBloomIntegrationTest {
 
         assertThat(otpRefOne.get()).matches("^\\d{6}$");
         assertThat(rawMimeRef.get())
-                .contains("PharmaFlow Clinical SaaS")
+                .contains("NepalPharma Clinical SaaS")
                 .contains("Your 6-digit verification code is: " + otpRefOne.get());
 
         // 3. Immediate resend triggers 60s cooldown (429)

@@ -7,12 +7,22 @@ import {
   ChevronRight,
   CreditCard,
   FileSpreadsheet,
+  History,
+  Pencil,
   Search,
+  X,
 } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
 import type { SupplierDto, SupplierLedgerPageDto } from '../types';
-import { formatMoney } from '../utils/formatters';
+import { formatMoney, round2 } from '../utils/formatters';
+import { EntityHistoryDrawer } from './EntityHistoryDrawer';
+import {
+  PurchaseSplitPaymentPanel,
+  createEmptySplitRow,
+  serializeSplitRows,
+  type SplitPaymentDraftRow,
+} from './PurchaseSplitPaymentPanel';
 
 interface SupplierLedgerTabProps {
   suppliers: SupplierDto[];
@@ -42,13 +52,34 @@ export const SupplierLedgerTab: React.FC<SupplierLedgerTabProps> = ({
   const [purchasesPageNum, setPurchasesPageNum] = useState(0);
   const [entriesPageNum, setEntriesPageNum] = useState(0);
 
-  // Payment settlement form state
-  const [payAmount, setPayAmount] = useState('');
-  const [payMode, setPayMode] = useState<'BANK_TRANSFER' | 'CASH' | 'UPI_ONLINE' | 'CHEQUE'>('BANK_TRANSFER');
-  const [payRef, setPayRef] = useState('');
+  // Payment settlement form state (multi-split supported)
+  const [paySplits, setPaySplits] = useState<SplitPaymentDraftRow[]>(() => [
+    createEmptySplitRow('BANK_TRANSFER', ''),
+  ]);
   const [payNotes, setPayNotes] = useState('');
   const [targetPurchaseId, setTargetPurchaseId] = useState<string>('');
   const [settling, setSettling] = useState(false);
+
+  // Edit Supplier & History Drawer
+  const [editingSupplier, setEditingSupplier] = useState<SupplierDto | null>(null);
+  const [supName, setSupName] = useState('');
+  const [supContact, setSupContact] = useState('');
+  const [supPhone, setSupPhone] = useState('');
+  const [supTaxId, setSupTaxId] = useState('');
+  const [supGstVat, setSupGstVat] = useState('');
+  const [supAddress, setSupAddress] = useState('');
+  const [supCreditDays, setSupCreditDays] = useState(30);
+  const [supBankUpi, setSupBankUpi] = useState('');
+  const [supActive, setSupActive] = useState(true);
+  const [supEditReason, setSupEditReason] = useState('');
+  const [savingSupplier, setSavingSupplier] = useState(false);
+
+  const [historyTarget, setHistoryTarget] = useState<{
+    entityType: 'SUPPLIER' | 'PURCHASE';
+    entityId: number;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
 
   const sortedSuppliers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -139,34 +170,94 @@ export const SupplierLedgerTab: React.FC<SupplierLedgerTabProps> = ({
     setPurchasesPageNum(0);
     setEntriesPageNum(0);
     setTargetPurchaseId('');
-    setPayAmount('');
+    setPaySplits([createEmptySplitRow('BANK_TRANSFER', '')]);
+  };
+
+  const openEditSupplierModal = (sup: SupplierDto) => {
+    setEditingSupplier(sup);
+    setSupName(sup.name);
+    setSupContact(sup.contactPerson || '');
+    setSupPhone(sup.phone || '');
+    setSupTaxId(sup.taxId || '');
+    setSupGstVat(sup.gstVatNumber || '');
+    setSupAddress(sup.address || '');
+    setSupCreditDays(sup.defaultCreditDays ?? 30);
+    setSupBankUpi(sup.bankOrUpiDetails || '');
+    setSupActive(sup.active !== false);
+    setSupEditReason('');
+  };
+
+  const handleSaveSupplierEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSupplier || !supName.trim()) return;
+    setSavingSupplier(true);
+    onFeedback(null);
+    try {
+      const updated = await pharmaApi.updateSupplier(editingSupplier.id, {
+        name: supName.trim(),
+        contactPerson: supContact.trim(),
+        phone: supPhone.trim(),
+        taxId: supTaxId.trim(),
+        address: supAddress.trim(),
+        defaultCreditDays: Math.max(0, supCreditDays),
+        gstVatNumber: supGstVat.trim() || null,
+        bankOrUpiDetails: supBankUpi.trim() || null,
+        active: supActive,
+        reason: supEditReason.trim() || null,
+      });
+      onFeedback({
+        kind: 'success',
+        text: `Updated distributor "${updated.name}" (audit revision recorded).`,
+      });
+      setEditingSupplier(null);
+      await Promise.all([
+        onRefreshAll(),
+        loadLedger(updated.id, purchasesPageNum, entriesPageNum),
+      ]);
+    } catch (err) {
+      onFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to update distributor profile',
+      });
+    } finally {
+      setSavingSupplier(false);
+    }
   };
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite || !selectedSupplier) return;
-    const amt = Number.parseFloat(payAmount);
-    if (!Number.isFinite(amt) || amt <= 0) {
-      onFeedback({ kind: 'error', text: 'Enter a valid positive payment amount.' });
+    const serializedSplits = serializeSplitRows(paySplits);
+    if (serializedSplits.length === 0) {
+      onFeedback({ kind: 'error', text: 'Enter at least one positive payment split amount.' });
+      return;
+    }
+    const totalAmt = round2(serializedSplits.reduce((sum, s) => sum + s.amount, 0));
+    if (totalAmt > activePayable + 0.01) {
+      onFeedback({
+        kind: 'error',
+        text: `Total splits (${formatMoney(totalAmt, currency)}) exceed payable balance (${formatMoney(activePayable, currency)}).`,
+      });
       return;
     }
     setSettling(true);
     onFeedback(null);
     try {
       const res = await pharmaApi.recordSupplierPayment(selectedSupplier.id, {
-        amount: amt,
-        paymentMode: payMode,
-        referenceNumber: payRef.trim() || null,
+        amount: totalAmt,
+        paymentMode:
+          serializedSplits.length === 1 ? serializedSplits[0].paymentMode : 'MIXED_SPLIT',
+        referenceNumber: serializedSplits.find((s) => s.referenceNumber)?.referenceNumber ?? null,
         notes: payNotes.trim() || null,
         targetPurchaseId: targetPurchaseId ? Number(targetPurchaseId) : null,
+        paymentSplits: serializedSplits,
       });
-      setPayAmount('');
-      setPayRef('');
+      setPaySplits([createEmptySplitRow('BANK_TRANSFER', '')]);
       setPayNotes('');
       setTargetPurchaseId('');
       onFeedback({
         kind: 'success',
-        text: `Recorded payment of ${formatMoney(amt, currency)} to ${res.supplier.name}. Remaining payable: ${formatMoney(res.supplier.payableBalance ?? 0, currency)}.`,
+        text: `Recorded ${serializedSplits.length}-part settlement of ${formatMoney(totalAmt, currency)} to ${res.supplier.name}. Remaining payable: ${formatMoney(res.supplier.payableBalance ?? 0, currency)}.`,
       });
       await Promise.all([
         onRefreshAll(),
@@ -330,7 +421,34 @@ export const SupplierLedgerTab: React.FC<SupplierLedgerTabProps> = ({
               <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-base font-bold text-[#0F172A]">{selectedSupplier.name}</h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-bold text-[#0F172A]">{selectedSupplier.name}</h3>
+                      {canWrite && (
+                        <button
+                          type="button"
+                          onClick={() => openEditSupplierModal(selectedSupplier)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium text-[#334155] cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHistoryTarget({
+                            entityType: 'SUPPLIER',
+                            entityId: selectedSupplier.id,
+                            title: `Supplier Audit · ${selectedSupplier.name}`,
+                            subtitle: selectedSupplier.phone || selectedSupplier.gstVatNumber || undefined,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F0FDFA] text-[11px] font-medium text-[#0F766E] cursor-pointer"
+                      >
+                        <History className="w-3 h-3" />
+                        <span>History</span>
+                      </button>
+                    </div>
                     <div className="text-xs text-[#64748B] mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
                       {selectedSupplier.contactPerson && (
                         <span>Rep: {selectedSupplier.contactPerson}</span>
@@ -377,56 +495,37 @@ export const SupplierLedgerTab: React.FC<SupplierLedgerTabProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-[#0F766E] flex items-center gap-1.5">
-                        <CreditCard className="w-3.5 h-3.5" /> Settle / Pay Distributor Balance
+                        <CreditCard className="w-3.5 h-3.5" /> Settle / Pay Distributor Balance (Multi-Split Supported)
                       </span>
                       <button
                         type="button"
-                        onClick={() => setPayAmount(activePayable.toFixed(2))}
+                        onClick={() =>
+                          setPaySplits([
+                            createEmptySplitRow(
+                              paySplits[0]?.paymentMode || 'BANK_TRANSFER',
+                              activePayable.toFixed(2)
+                            ),
+                          ])
+                        }
                         className="text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
                       >
-                        Fill Full Due ({formatMoney(activePayable, currency)})
+                        Pay Full Due ({formatMoney(activePayable, currency)})
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
-                      <div>
-                        <label className="block text-[11px] font-medium text-[#334155] mb-1">
-                          Payment ({currency}) *
-                        </label>
-                        <input
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          max={activePayable}
-                          required
-                          value={payAmount}
-                          onChange={(e) => setPayAmount(e.target.value)}
-                          placeholder="0.00"
-                          className="w-full px-2 py-1.5 font-mono-num border border-[#CBD5E1] rounded bg-white"
-                        />
-                      </div>
+                    <PurchaseSplitPaymentPanel
+                      title="Settlement Splits (Cash / Bank / Cheque / UPI)"
+                      totalAmount={activePayable}
+                      currency={currency}
+                      splits={paySplits}
+                      onSplitsChange={setPaySplits}
+                      allowCreditPresets={false}
+                      remainingLabel="Remaining Payable"
+                      maxAmountLabel="Payable Balance"
+                    />
 
-                      <div>
-                        <label className="block text-[11px] font-medium text-[#334155] mb-1">
-                          Mode
-                        </label>
-                        <select
-                          value={payMode}
-                          onChange={(e) =>
-                            setPayMode(
-                              e.target.value as 'BANK_TRANSFER' | 'CASH' | 'UPI_ONLINE' | 'CHEQUE'
-                            )
-                          }
-                          className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                        >
-                          <option value="BANK_TRANSFER">Bank Transfer</option>
-                          <option value="CASH">Cash</option>
-                          <option value="UPI_ONLINE">UPI / Online</option>
-                          <option value="CHEQUE">Cheque</option>
-                        </select>
-                      </div>
-
-                      <div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                      <div className="sm:col-span-4">
                         <label className="block text-[11px] font-medium text-[#334155] mb-1">
                           Allocate To
                         </label>
@@ -444,35 +543,29 @@ export const SupplierLedgerTab: React.FC<SupplierLedgerTabProps> = ({
                         </select>
                       </div>
 
-                      <div>
+                      <div className="sm:col-span-5">
                         <label className="block text-[11px] font-medium text-[#334155] mb-1">
-                          Ref #
+                          Settlement Note
                         </label>
                         <input
                           type="text"
-                          value={payRef}
-                          onChange={(e) => setPayRef(e.target.value)}
-                          placeholder="UTR / Cheque #"
-                          className="w-full px-2 py-1.5 font-mono-num border border-[#CBD5E1] rounded bg-white"
+                          value={payNotes}
+                          onChange={(e) => setPayNotes(e.target.value)}
+                          placeholder="e.g. Monthly cycle part cash + cheque"
+                          className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
                         />
                       </div>
 
-                      <button
-                        type="submit"
-                        disabled={!canWrite || settling}
-                        className="px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white font-semibold cursor-pointer"
-                      >
-                        {settling ? 'Recording...' : 'Record Payment'}
-                      </button>
+                      <div className="sm:col-span-3 flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={!canWrite || settling}
+                          className="w-full px-3 py-1.5 rounded bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white font-semibold cursor-pointer"
+                        >
+                          {settling ? 'Recording...' : 'Record Settlement'}
+                        </button>
+                      </div>
                     </div>
-
-                    <input
-                      type="text"
-                      value={payNotes}
-                      onChange={(e) => setPayNotes(e.target.value)}
-                      placeholder="Optional settlement note (e.g. Monthly cycle clearance)"
-                      className="w-full px-2 py-1 border border-[#CBD5E1] rounded bg-white text-[11px]"
-                    />
                   </form>
                 ) : (
                   <div className="p-2.5 rounded bg-[#DCFCE7] border border-[#86EFAC] text-xs text-[#15803D] font-medium flex items-center gap-2">
@@ -544,24 +637,59 @@ export const SupplierLedgerTab: React.FC<SupplierLedgerTabProps> = ({
                                 Paid: {formatMoney(inv.amountPaid ?? inv.totalAmount, currency)}
                                 {inv.paymentMode ? ` (${inv.paymentMode})` : ''}
                               </span>
-                              {bal > 0 ? (
+                              <div className="flex items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setTargetPurchaseId(String(inv.id));
-                                    setPayAmount(bal.toFixed(2));
-                                  }}
-                                  className="font-mono-num font-bold text-[#B91C1C] hover:underline cursor-pointer"
-                                  title="Click to prefill payment for this invoice"
+                                  onClick={() =>
+                                    setHistoryTarget({
+                                      entityType: 'PURCHASE',
+                                      entityId: inv.id,
+                                      title: `Purchase Audit · ${inv.invoiceNumber}`,
+                                      subtitle: `${inv.supplierName} · ${inv.invoiceDate}`,
+                                    })
+                                  }
+                                  title="View purchase audit history"
+                                  className="text-[#0F766E] hover:underline cursor-pointer"
                                 >
-                                  Due: {formatMoney(bal, currency)} · Settle
+                                  History
                                 </button>
-                              ) : (
-                                <span className="text-[#15803D] font-mono-num font-medium">
-                                  Settled
-                                </span>
-                              )}
+                                {bal > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTargetPurchaseId(String(inv.id));
+                                      setPaySplits([
+                                        createEmptySplitRow(
+                                          paySplits[0]?.paymentMode || 'BANK_TRANSFER',
+                                          bal.toFixed(2)
+                                        ),
+                                      ]);
+                                    }}
+                                    className="font-mono-num font-bold text-[#B91C1C] hover:underline cursor-pointer"
+                                    title="Click to prefill payment for this invoice"
+                                  >
+                                    Due: {formatMoney(bal, currency)} · Settle
+                                  </button>
+                                ) : (
+                                  <span className="text-[#15803D] font-mono-num font-medium">
+                                    Settled
+                                  </span>
+                                )}
+                              </div>
                             </div>
+                            {inv.paymentSplits && inv.paymentSplits.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                {inv.paymentSplits.map((sp) => (
+                                  <span
+                                    key={sp.id}
+                                    className="px-1.5 py-0.5 rounded bg-[#F1F5F9] border border-[#E2E8F0] text-[10px] font-mono-num text-[#334155]"
+                                  >
+                                    {sp.paymentMode}: {formatMoney(sp.amount, currency)}
+                                    {sp.referenceNumber ? ` · ${sp.referenceNumber}` : ''}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         );
                       })
@@ -681,6 +809,170 @@ export const SupplierLedgerTab: React.FC<SupplierLedgerTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Edit Supplier Profile Modal */}
+      {editingSupplier && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-lg overflow-hidden shadow-lg max-h-[92vh] overflow-y-auto">
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Edit Distributor · {editingSupplier.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingSupplier(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4 text-[#64748B]" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSaveSupplierEdit(e)} className="p-4 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Distributor Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={supName}
+                    onChange={(e) => setSupName(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Sales Representative
+                  </label>
+                  <input
+                    type="text"
+                    value={supContact}
+                    onChange={(e) => setSupContact(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Phone
+                  </label>
+                  <input
+                    type="text"
+                    value={supPhone}
+                    onChange={(e) => setSupPhone(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    Default Credit Days
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={supCreditDays}
+                    onChange={(e) => setSupCreditDays(Math.max(0, Number(e.target.value || 0)))}
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    PAN / Tax ID
+                  </label>
+                  <input
+                    type="text"
+                    value={supTaxId}
+                    onChange={(e) => setSupTaxId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                    GST / VAT Number
+                  </label>
+                  <input
+                    type="text"
+                    value={supGstVat}
+                    onChange={(e) => setSupGstVat(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                  Address
+                </label>
+                <input
+                  type="text"
+                  value={supAddress}
+                  onChange={(e) => setSupAddress(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                  Bank / ConnectIPS / QR Settlement Details
+                </label>
+                <input
+                  type="text"
+                  value={supBankUpi}
+                  onChange={(e) => setSupBankUpi(e.target.value)}
+                  className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 font-medium text-[#334155]">
+                  <input
+                    type="checkbox"
+                    checked={supActive}
+                    onChange={(e) => setSupActive(e.target.checked)}
+                    className="rounded border-[#CBD5E1]"
+                  />
+                  <span>Supplier Active</span>
+                </label>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#334155] mb-1">
+                  Audit Change Reason
+                </label>
+                <input
+                  type="text"
+                  value={supEditReason}
+                  onChange={(e) => setSupEditReason(e.target.value)}
+                  placeholder="e.g. Updated credit window & bank account"
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingSupplier(null)}
+                  className="px-3 py-1.5 border border-[#CBD5E1] rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSupplier}
+                  className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white rounded font-medium cursor-pointer"
+                >
+                  {savingSupplier ? 'Saving...' : 'Save Distributor'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {historyTarget && (
+        <EntityHistoryDrawer
+          isOpen
+          onClose={() => setHistoryTarget(null)}
+          entityType={historyTarget.entityType}
+          entityId={historyTarget.entityId}
+          title={historyTarget.title}
+          subtitle={historyTarget.subtitle}
+        />
+      )}
     </div>
   );
 };

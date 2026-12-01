@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Keyboard,
   PauseCircle,
   Plus,
   Printer,
@@ -12,11 +13,13 @@ import {
   Search,
   ShieldAlert,
   Trash2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { pharmaApi } from '../services/pharmaApi';
 import { subscribeRealtime } from '../services/realtimeSync';
+import { usePosKeyboardEngine } from '../hooks/usePosKeyboardEngine';
 import { ApiError } from '../platform/apiClient';
 import {
   ControlledPatientDetails,
@@ -30,6 +33,7 @@ import {
   StoreSettingsDto,
 } from '../types';
 import { ControlledDrugModal } from './ControlledDrugModal';
+import { PosKeyboardCheatSheetModal } from './PosKeyboardCheatSheetModal';
 import { ReceiptPreviewModal } from './ReceiptPreviewModal';
 import { formatDualDate } from '../utils/dateCalendar';
 import { formatMoney, formatScheduleBadge, formatUnitLabel, round2 } from '../utils/formatters';
@@ -47,8 +51,10 @@ interface CartLine {
 interface PaymentRow {
   id: string;
   paymentMode: PaymentMode;
-  amount: string;
+  amount: string; // Entered in tenderCurrency (NPR or INR)
   referenceNo: string;
+  tenderCurrency: 'NPR' | 'INR';
+  exchangeRateApplied: string;
 }
 
 interface PosBillingViewProps {
@@ -67,8 +73,20 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   onClearPendingRefill,
   onSaleCompleted,
 }) => {
-  const currency = storeSettings.currencySymbol || '$';
+  const currency = storeSettings.currencySymbol || 'Rs';
+  const secondaryEnabled = storeSettings.secondaryCurrencyEnabled !== false;
+  const allowCashierFxOverride = storeSettings.allowCashierFxOverride !== false;
+  const configuredInrRate =
+    storeSettings.fxRateMode === 'CUSTOM'
+      ? (storeSettings.customFxRate ?? 1.6)
+      : (storeSettings.officialPeggedRate ?? 1.6);
+
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchResultRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const cartCellRefs = useRef<Record<string, Array<HTMLElement | null>>>({});
+  const customerSelectRef = useRef<HTMLSelectElement>(null);
+  const billDiscountRef = useRef<HTMLInputElement>(null);
+  const paymentAmountRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const [catalog, setCatalog] = useState<PosSearchItemDto[]>([]);
   const [customers, setCustomers] = useState<CustomerDto[]>([]);
@@ -77,6 +95,23 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedIdx, setHighlightedIdx] = useState(0);
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
+
+  const [liveFxRate, setLiveFxRate] = useState<number>(configuredInrRate);
+  const [changeCurrency, setChangeCurrency] = useState<'NPR' | 'INR'>('NPR');
+  const [activeCartRowIdx, setActiveCartRowIdx] = useState<number | null>(null);
+  const [focusedPayRowId, setFocusedPayRowId] = useState<string>('pay-1');
+  const [showCheatSheet, setShowCheatSheet] = useState(false);
+
+  // Quick Inline Customer Registration Modal (Alt+N)
+  const [showQuickCustomerModal, setShowQuickCustomerModal] = useState(false);
+  const [quickCustName, setQuickCustName] = useState('');
+  const [quickCustPhone, setQuickCustPhone] = useState('');
+  const [quickCustLimit, setQuickCustLimit] = useState('5000');
+  const [quickCustSaving, setQuickCustSaving] = useState(false);
+
+  // Keyboard selection indices inside Held Drawer & Substitutes Modal
+  const [heldSelectedIdx, setHeldSelectedIdx] = useState(0);
+  const [subSelectedIdx, setSubSelectedIdx] = useState(0);
 
   const [subModalSource, setSubModalSource] = useState<{
     item: PosSearchItemDto['item'];
@@ -98,7 +133,14 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   const [showControlledModal, setShowControlledModal] = useState(false);
 
   const [payments, setPayments] = useState<PaymentRow[]>([
-    { id: 'pay-1', paymentMode: 'CASH', amount: '', referenceNo: '' },
+    {
+      id: 'pay-1',
+      paymentMode: 'CASH',
+      amount: '',
+      referenceNo: '',
+      tenderCurrency: 'NPR',
+      exchangeRateApplied: configuredInrRate.toFixed(4),
+    },
   ]);
   const [isPaymentManuallyEdited, setIsPaymentManuallyEdited] = useState(false);
 
@@ -250,6 +292,18 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   }, [pendingRefillCustomerId, loadingCatalog, handleRefillCustomerRx, onClearPendingRefill]);
 
   useEffect(() => {
+    setLiveFxRate(configuredInrRate);
+    if (secondaryEnabled && storeSettings.fxRateMode === 'LIVE_AUTO') {
+      void pharmaApi
+        .getLiveFxRate('INR', 'NPR')
+        .then((res) => {
+          if (res.rate > 0) setLiveFxRate(res.rate);
+        })
+        .catch(() => null);
+    }
+  }, [configuredInrRate, secondaryEnabled, storeSettings.fxRateMode]);
+
+  useEffect(() => {
     void loadPosData();
     searchInputRef.current?.focus();
     return subscribeRealtime(['POS', 'INVENTORY', 'PURCHASES', 'CUSTOMERS', 'RECONNECTED'], () => {
@@ -334,7 +388,14 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
     const grandTotal = round2(taxableTotal + taxTotal);
     const paidAmount = round2(
-      payments.reduce((acc, p) => acc + (Number.parseFloat(p.amount) || 0), 0)
+      payments.reduce((acc, p) => {
+        const entered = Math.max(0, Number.parseFloat(p.amount) || 0);
+        if (p.tenderCurrency === 'INR') {
+          const r = Math.max(0.01, Number.parseFloat(p.exchangeRateApplied) || liveFxRate);
+          return acc + round2(entered * r);
+        }
+        return acc + entered;
+      }, 0)
     );
     const changeAmount = Math.max(0, round2(paidAmount - grandTotal));
     const balanceDue = Math.max(0, round2(grandTotal - paidAmount));
@@ -351,29 +412,67 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
       changeAmount,
       balanceDue,
     };
-  }, [cart, billDiscountPercent, payments]);
+  }, [cart, billDiscountPercent, payments, liveFxRate]);
 
   // Auto-synchronize single payment input with Grand Total unless manually edited or split
   useEffect(() => {
     if (cart.length === 0) {
       setIsPaymentManuallyEdited(false);
+      setChangeCurrency('NPR');
       setPayments((prev) =>
-        prev.length === 1 && prev[0].amount === '' && prev[0].paymentMode === 'CASH'
+        prev.length === 1 &&
+        prev[0].amount === '' &&
+        prev[0].paymentMode === 'CASH' &&
+        prev[0].tenderCurrency === 'NPR'
           ? prev
-          : [{ id: 'pay-1', paymentMode: 'CASH', amount: '', referenceNo: '' }]
+          : [
+              {
+                id: 'pay-1',
+                paymentMode: 'CASH',
+                amount: '',
+                referenceNo: '',
+                tenderCurrency: 'NPR',
+                exchangeRateApplied: liveFxRate.toFixed(4),
+              },
+            ]
       );
       return;
     }
     if (!isPaymentManuallyEdited && payments.length === 1) {
-      const targetStr = totals.grandTotal.toFixed(2);
-      if (payments[0].amount !== targetStr) {
-        setPayments([{ ...payments[0], amount: targetStr }]);
+      const p0 = payments[0];
+      const r0 = p0.tenderCurrency === 'INR' ? Math.max(0.01, Number.parseFloat(p0.exchangeRateApplied) || liveFxRate) : 1;
+      const targetStr =
+        p0.tenderCurrency === 'INR'
+          ? round2(totals.grandTotal / r0).toFixed(2)
+          : totals.grandTotal.toFixed(2);
+      if (p0.amount !== targetStr) {
+        setPayments([{ ...p0, amount: targetStr }]);
       }
     }
-  }, [totals.grandTotal, cart.length, isPaymentManuallyEdited, payments]);
+  }, [totals.grandTotal, cart.length, isPaymentManuallyEdited, payments, liveFxRate]);
+
+  const focusCartCell = useCallback(
+    (rowIdx: number, colIdx = 2) => {
+      if (cart.length === 0) return;
+      const safeRow = Math.max(0, Math.min(cart.length - 1, rowIdx));
+      const safeCol = Math.max(0, Math.min(5, colIdx));
+      const targetLine = cart[safeRow];
+      setActiveCartRowIdx(safeRow);
+      requestAnimationFrame(() => {
+        const el = cartCellRefs.current[targetLine.lineId]?.[safeCol];
+        if (el) {
+          el.focus();
+          if (el instanceof HTMLInputElement) {
+            el.select();
+          }
+        }
+      });
+    },
+    [cart]
+  );
 
   const addItemToCart = useCallback(
-    (posItem: PosSearchItemDto) => {
+    (posItem: PosSearchItemDto, jumpToCartQty = false) => {
       setFeedback(null);
       if (posItem.totalAvailableBaseUnits <= 0) {
         setFeedback({
@@ -383,11 +482,15 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
         return;
       }
 
+      const newLineId = nextLineId();
+      let targetIdx = 0;
+
       setCart((prev) => {
         const existingIdx = prev.findIndex(
           (l) => l.posItem.item.id === posItem.item.id && l.requestedBatchId === null
         );
         if (existingIdx >= 0) {
+          targetIdx = existingIdx;
           const next = [...prev];
           next[existingIdx] = {
             ...next[existingIdx],
@@ -395,10 +498,11 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
           };
           return next;
         }
+        targetIdx = prev.length;
         return [
           ...prev,
           {
-            lineId: nextLineId(),
+            lineId: newLineId,
             posItem,
             requestedBatchId: null,
             sellUnitMode: 'PACK',
@@ -414,7 +518,21 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
       }
       setSearchQuery('');
       setSearchDropdownOpen(false);
-      searchInputRef.current?.focus();
+      if (jumpToCartQty) {
+        setTimeout(() => {
+          const idx = Math.max(0, targetIdx);
+          setActiveCartRowIdx(idx);
+          const lineList = cartCellRefs.current;
+          const targetId = Object.keys(lineList)[idx] ?? newLineId;
+          const qtyEl = lineList[targetId]?.[2] ?? lineList[newLineId]?.[2];
+          if (qtyEl) {
+            qtyEl.focus();
+            if (qtyEl instanceof HTMLInputElement) qtyEl.select();
+          }
+        }, 20);
+      } else {
+        searchInputRef.current?.focus();
+      }
     },
     [controlledDetails]
   );
@@ -423,12 +541,23 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setSearchDropdownOpen(true);
-      setHighlightedIdx((prev) =>
-        Math.min(prev + 1, Math.max(0, filteredSearchResults.length - 1))
-      );
+      setHighlightedIdx((prev) => {
+        const next = Math.min(prev + 1, Math.max(0, filteredSearchResults.length - 1));
+        requestAnimationFrame(() => searchResultRefs.current[next]?.scrollIntoView({ block: 'nearest' }));
+        return next;
+      });
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setHighlightedIdx((prev) => Math.max(0, prev - 1));
+      setHighlightedIdx((prev) => {
+        const next = Math.max(0, prev - 1);
+        requestAnimationFrame(() => searchResultRefs.current[next]?.scrollIntoView({ block: 'nearest' }));
+        return next;
+      });
+    } else if (e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (filteredSearchResults[highlightedIdx]) {
+        void handleOpenSubstitutes(filteredSearchResults[highlightedIdx].item);
+      }
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const q = searchQuery.trim().toLowerCase();
@@ -438,17 +567,18 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
           c.item.sku.toLowerCase() === q
       );
       if (exactBarcode) {
-        addItemToCart(exactBarcode);
+        addItemToCart(exactBarcode, e.shiftKey);
       } else if (filteredSearchResults[highlightedIdx]) {
-        addItemToCart(filteredSearchResults[highlightedIdx]);
+        addItemToCart(filteredSearchResults[highlightedIdx], e.shiftKey);
       }
     } else if (e.key === 'Escape') {
       setSearchDropdownOpen(false);
     }
   };
 
-  const resetCart = () => {
+  const resetCart = useCallback(() => {
     setCart([]);
+    setActiveCartRowIdx(null);
     setActiveHeldBillId(null);
     setSelectedCustomerId(null);
     setCustomerName('Walk-in Customer');
@@ -457,10 +587,21 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     setHoldLabel('');
     setNotes('');
     setControlledDetails(null);
+    setChangeCurrency('NPR');
     setIsPaymentManuallyEdited(false);
-    setPayments([{ id: 'pay-1', paymentMode: 'CASH', amount: '', referenceNo: '' }]);
-    searchInputRef.current?.focus();
-  };
+    setPayments([
+      {
+        id: 'pay-1',
+        paymentMode: 'CASH',
+        amount: '',
+        referenceNo: '',
+        tenderCurrency: 'NPR',
+        exchangeRateApplied: liveFxRate.toFixed(4),
+      },
+    ]);
+    setFocusedPayRowId('pay-1');
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  }, [liveFxRate]);
 
   const handleHoldBill = useCallback(async () => {
     if (cart.length === 0) {
@@ -534,11 +675,22 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     }
 
     const parsedPayments = payments
-      .map((p) => ({
-        paymentMode: p.paymentMode,
-        amount: Math.max(0, Number.parseFloat(p.amount) || 0),
-        referenceNo: p.referenceNo.trim(),
-      }))
+      .map((p) => {
+        const entered = Math.max(0, Number.parseFloat(p.amount) || 0);
+        const rate =
+          p.tenderCurrency === 'INR'
+            ? Math.max(0.01, Number.parseFloat(p.exchangeRateApplied) || liveFxRate)
+            : 1;
+        const nprEquiv = p.tenderCurrency === 'INR' ? round2(entered * rate) : entered;
+        return {
+          paymentMode: p.paymentMode,
+          amount: nprEquiv,
+          referenceNo: p.referenceNo.trim(),
+          tenderCurrency: p.tenderCurrency,
+          tenderAmount: entered,
+          exchangeRateApplied: rate,
+        };
+      })
       .filter((p) => p.amount > 0);
 
     if (parsedPayments.length === 0) {
@@ -546,6 +698,9 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
         paymentMode: payments[0]?.paymentMode ?? 'CASH',
         amount: isPaymentManuallyEdited ? 0 : totals.grandTotal,
         referenceNo: '',
+        tenderCurrency: 'NPR',
+        tenderAmount: isPaymentManuallyEdited ? 0 : totals.grandTotal,
+        exchangeRateApplied: 1,
       });
     }
 
@@ -571,6 +726,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
         billDiscountPercent,
         notes: notes.trim(),
         controlledPatientDetails: hasControlledItems ? controlledDetails : null,
+        changeCurrency,
         items: cart.map((l) => ({
           itemId: l.posItem.item.id,
           requestedBatchId: l.requestedBatchId,
@@ -610,13 +766,20 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     controlledDetails,
     payments,
     totals.grandTotal,
+    totals.balanceDue,
+    isPaymentManuallyEdited,
+    selectedCustomerId,
     activeHeldBillId,
     customerName,
     customerPhone,
     billDiscountPercent,
     notes,
+    changeCurrency,
+    liveFxRate,
     currency,
+    resetCart,
     loadPosData,
+    onSaleCompleted,
   ]);
 
   const handleResumeHeldBill = async (heldId: number) => {
@@ -649,7 +812,16 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
       setHoldLabel(fullBill.holdLabel ?? '');
       setNotes(fullBill.notes ?? '');
       setControlledDetails(fullBill.controlledPatientDetails);
-      setPayments([{ id: 'pay-1', paymentMode: 'CASH', amount: '', referenceNo: '' }]);
+      setPayments([
+        {
+          id: 'pay-1',
+          paymentMode: 'CASH',
+          amount: '',
+          referenceNo: '',
+          tenderCurrency: 'NPR',
+          exchangeRateApplied: liveFxRate.toFixed(4),
+        },
+      ]);
       setShowHeldDrawer(false);
       setFeedback({
         kind: 'success',
@@ -675,37 +847,353 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     }
   };
 
-  // Global keyboard shortcuts for POS speed (supports Windows/Linux F-keys & macOS Cmd+F/H/P)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inInput =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
-      const cmdOrCtrl = e.metaKey || e.ctrlKey;
-      const keyLower = e.key.toLowerCase();
+  const handleQuickRegisterCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickCustName.trim()) return;
+    setQuickCustSaving(true);
+    setFeedback(null);
+    try {
+      const created = await pharmaApi.createCustomer({
+        name: quickCustName.trim(),
+        phone: quickCustPhone.trim(),
+        phoneCountryCode: '+977',
+        creditLimit: Number.parseFloat(quickCustLimit) || 5000,
+      });
+      setCustomers((prev) => [created, ...prev]);
+      setSelectedCustomerId(created.id);
+      setCustomerName(created.name);
+      setCustomerPhone(created.phone ? `${created.phoneCountryCode ?? '+977'} ${created.phone}` : '');
+      setShowQuickCustomerModal(false);
+      setQuickCustName('');
+      setQuickCustPhone('');
+      setFeedback({ kind: 'success', text: `Customer "${created.name}" registered & selected on POS.` });
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to quick-register customer',
+      });
+    } finally {
+      setQuickCustSaving(false);
+    }
+  };
 
-      if (e.key === 'F2' || (e.key === '/' && !inInput) || (cmdOrCtrl && keyLower === 'f')) {
+  const togglePaymentRowCurrency = useCallback(
+    (targetRowId?: string) => {
+      if (!secondaryEnabled) return;
+      const rowId = targetRowId || focusedPayRowId || payments[0]?.id;
+      setPayments((prev) =>
+        prev.map((p) => {
+          if (p.id !== rowId) return p;
+          const nextCur: 'NPR' | 'INR' = p.tenderCurrency === 'NPR' ? 'INR' : 'NPR';
+          const rate = Math.max(0.01, Number.parseFloat(p.exchangeRateApplied) || liveFxRate);
+          const curVal = Number.parseFloat(p.amount) || 0;
+          let nextAmount = p.amount;
+          if (!isPaymentManuallyEdited && payments.length === 1) {
+            nextAmount =
+              nextCur === 'INR'
+                ? round2(totals.grandTotal / rate).toFixed(2)
+                : totals.grandTotal.toFixed(2);
+          } else if (curVal > 0) {
+            nextAmount =
+              nextCur === 'INR'
+                ? round2(curVal / rate).toFixed(2)
+                : round2(curVal * rate).toFixed(2);
+          }
+          return {
+            ...p,
+            tenderCurrency: nextCur,
+            amount: nextAmount,
+            exchangeRateApplied: rate.toFixed(4),
+          };
+        })
+      );
+    },
+    [secondaryEnabled, focusedPayRowId, payments, liveFxRate, isPaymentManuallyEdited, totals.grandTotal]
+  );
+
+  const addPaymentSplitRow = useCallback(() => {
+    const newId = `pay-${Date.now()}`;
+    setIsPaymentManuallyEdited(true);
+    setPayments((prev) => [
+      ...prev,
+      {
+        id: newId,
+        paymentMode: 'QR_DIGITAL',
+        amount: totals.balanceDue > 0 ? totals.balanceDue.toFixed(2) : '0.00',
+        referenceNo: '',
+        tenderCurrency: 'NPR',
+        exchangeRateApplied: liveFxRate.toFixed(4),
+      },
+    ]);
+    setFocusedPayRowId(newId);
+    requestAnimationFrame(() => {
+      paymentAmountRefs.current[newId]?.focus();
+      paymentAmountRefs.current[newId]?.select();
+    });
+  }, [totals.balanceDue, liveFxRate]);
+
+  const applyExactPayment = useCallback(() => {
+    setIsPaymentManuallyEdited(false);
+    const activeRow = payments.find((p) => p.id === focusedPayRowId) ?? payments[0];
+    const mode = activeRow?.paymentMode ?? 'CASH';
+    const cur = activeRow?.tenderCurrency ?? 'NPR';
+    const rate = Math.max(0.01, Number.parseFloat(activeRow?.exchangeRateApplied || '') || liveFxRate);
+    const amt =
+      cur === 'INR'
+        ? round2(totals.grandTotal / rate).toFixed(2)
+        : totals.grandTotal.toFixed(2);
+    const id = 'pay-1';
+    setPayments([
+      {
+        id,
+        paymentMode: mode,
+        amount: amt,
+        referenceNo: '',
+        tenderCurrency: cur,
+        exchangeRateApplied: rate.toFixed(4),
+      },
+    ]);
+    setFocusedPayRowId(id);
+    requestAnimationFrame(() => {
+      paymentAmountRefs.current[id]?.focus();
+      paymentAmountRefs.current[id]?.select();
+    });
+  }, [payments, focusedPayRowId, liveFxRate, totals.grandTotal]);
+
+  const handleCartCellKeyDown = (
+    e: React.KeyboardEvent<HTMLElement>,
+    rowIdx: number,
+    colIdx: number,
+    line: CartLine
+  ) => {
+    const tag = (e.target as HTMLElement).tagName;
+    const isSelect = tag === 'SELECT';
+    const isInput = tag === 'INPUT';
+
+    if (e.altKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void handleOpenSubstitutes(line.posItem.item, line.lineId);
+      return;
+    }
+
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && (!isSelect || e.altKey)) {
+      e.preventDefault();
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      focusCartCell(rowIdx + delta, colIdx);
+      return;
+    }
+
+    if (e.key === 'ArrowRight') {
+      if (!isInput) {
         e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      } else if (e.key === 'F4' || (cmdOrCtrl && keyLower === 'h')) {
-        e.preventDefault();
-        if (!previewBill) {
-          void handleHoldBill();
-        }
-      } else if (e.key === 'F9') {
-        e.preventDefault();
-        setShowHeldDrawer((prev) => !prev);
-      } else if (e.key === 'F12' || (cmdOrCtrl && keyLower === 'p')) {
-        if (!previewBill) {
+        focusCartCell(rowIdx, colIdx + 1);
+      } else {
+        const inp = e.target as HTMLInputElement;
+        if (inp.selectionEnd == null || inp.selectionEnd >= inp.value.length) {
           e.preventDefault();
-          void handleFinalizeBill();
+          focusCartCell(rowIdx, colIdx + 1);
+        }
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowLeft') {
+      if (!isInput) {
+        e.preventDefault();
+        focusCartCell(rowIdx, colIdx - 1);
+      } else {
+        const inp = e.target as HTMLInputElement;
+        if (inp.selectionStart == null || inp.selectionStart <= 0) {
+          e.preventDefault();
+          focusCartCell(rowIdx, colIdx - 1);
+        }
+      }
+      return;
+    }
+
+    if (e.key === ' ' && (colIdx === 1 || e.ctrlKey || e.shiftKey)) {
+      if (line.posItem.item.unitsPerPack > 1) {
+        e.preventDefault();
+        setCart((prev) =>
+          prev.map((c) =>
+            c.lineId === line.lineId
+              ? { ...c, sellUnitMode: c.sellUnitMode === 'PACK' ? 'BASE_UNIT' : 'PACK' }
+              : c
+          )
+        );
+      }
+      return;
+    }
+
+    if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      setCart((prev) =>
+        prev.map((c) => (c.lineId === line.lineId ? { ...c, quantity: c.quantity + 1 } : c))
+      );
+      return;
+    }
+
+    if (e.key === '-' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      setCart((prev) =>
+        prev.map((c) =>
+          c.lineId === line.lineId ? { ...c, quantity: Math.max(1, c.quantity - 1) } : c
+        )
+      );
+      return;
+    }
+
+    if (e.key === 'Delete' || (e.key === 'Backspace' && (!isInput || e.shiftKey))) {
+      e.preventDefault();
+      const remainingCount = cart.length - 1;
+      setCart((prev) => prev.filter((c) => c.lineId !== line.lineId));
+      if (remainingCount <= 0) {
+        setActiveCartRowIdx(null);
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      } else {
+        setTimeout(() => focusCartCell(Math.min(rowIdx, remainingCount - 1), 2), 10);
+      }
+    }
+  };
+
+  // Overlay modal keyboard navigation (Held Drawer & Substitutes Modal)
+  useEffect(() => {
+    if (!showHeldDrawer && !subModalSource) return;
+    const onOverlayKey = (e: KeyboardEvent) => {
+      if (showHeldDrawer) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setHeldSelectedIdx((p) => Math.min(p + 1, Math.max(0, heldBills.length - 1)));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setHeldSelectedIdx((p) => Math.max(0, p - 1));
+        } else if (e.key === 'Enter' && heldBills[heldSelectedIdx]) {
+          e.preventDefault();
+          void handleResumeHeldBill(heldBills[heldSelectedIdx].id);
+        } else if (e.key === 'Delete' && heldBills[heldSelectedIdx]) {
+          e.preventDefault();
+          void handleDiscardHeld(heldBills[heldSelectedIdx].id);
+        }
+      } else if (subModalSource && !loadingSubs && substitutes.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSubSelectedIdx((p) => Math.min(p + 1, substitutes.length - 1));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSubSelectedIdx((p) => Math.max(0, p - 1));
+        } else if (e.key === 'Enter' && substitutes[subSelectedIdx]) {
+          e.preventDefault();
+          const alt = substitutes[subSelectedIdx];
+          if (subModalSource.replaceLineId) {
+            setCart((prev) =>
+              prev.map((c) =>
+                c.lineId === subModalSource.replaceLineId
+                  ? { ...c, posItem: alt, requestedBatchId: null }
+                  : c
+              )
+            );
+          } else {
+            addItemToCart(alt);
+          }
+          setSubModalSource(null);
         }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleHoldBill, handleFinalizeBill, previewBill]);
+    window.addEventListener('keydown', onOverlayKey);
+    return () => window.removeEventListener('keydown', onOverlayKey);
+  });
+
+  const hasOpenOverlay = Boolean(
+    showCheatSheet ||
+      showControlledModal ||
+      showQuickCustomerModal ||
+      subModalSource ||
+      showHeldDrawer ||
+      previewBill
+  );
+
+  usePosKeyboardEngine({
+    enabled: true,
+    hasOpenOverlay,
+    onFocusSearch: () => {
+      setSearchDropdownOpen(true);
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    },
+    onFocusCart: () => {
+      if (cart.length > 0) {
+        focusCartCell(activeCartRowIdx ?? cart.length - 1, 2);
+      } else {
+        searchInputRef.current?.focus();
+      }
+    },
+    onFocusCustomer: () => {
+      customerSelectRef.current?.focus();
+    },
+    onOpenQuickRegisterCustomer: () => {
+      setShowQuickCustomerModal(true);
+    },
+    onHoldBill: () => {
+      void handleHoldBill();
+    },
+    onToggleHeldDrawer: () => {
+      setHeldSelectedIdx(0);
+      setShowHeldDrawer((prev) => !prev);
+    },
+    onFocusBillDiscount: () => {
+      billDiscountRef.current?.focus();
+      billDiscountRef.current?.select();
+    },
+    onToggleCurrency: () => {
+      togglePaymentRowCurrency();
+    },
+    onFocusPayment: () => {
+      const targetId = payments[0]?.id ?? 'pay-1';
+      setFocusedPayRowId(targetId);
+      paymentAmountRefs.current[targetId]?.focus();
+      paymentAmountRefs.current[targetId]?.select();
+    },
+    onAddPaymentSplit: () => {
+      addPaymentSplitRow();
+    },
+    onExactPayment: () => {
+      applyExactPayment();
+    },
+    onFinalizeBill: () => {
+      void handleFinalizeBill();
+    },
+    onOpenSubstitutesForActive: () => {
+      if (activeCartRowIdx != null && cart[activeCartRowIdx]) {
+        const line = cart[activeCartRowIdx];
+        void handleOpenSubstitutes(line.posItem.item, line.lineId);
+      } else if (filteredSearchResults[highlightedIdx]) {
+        void handleOpenSubstitutes(filteredSearchResults[highlightedIdx].item);
+      }
+    },
+    onToggleHelpModal: () => {
+      setShowCheatSheet((v) => !v);
+    },
+    onEscapeHierarchy: () => {
+      if (showCheatSheet) {
+        setShowCheatSheet(false);
+      } else if (showControlledModal) {
+        setShowControlledModal(false);
+      } else if (showQuickCustomerModal) {
+        setShowQuickCustomerModal(false);
+      } else if (subModalSource) {
+        setSubModalSource(null);
+      } else if (showHeldDrawer) {
+        setShowHeldDrawer(false);
+      } else if (previewBill) {
+        setPreviewBill(null);
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      } else {
+        setSearchDropdownOpen(false);
+        searchInputRef.current?.focus();
+      }
+    },
+  });
 
   return (
     <div className="max-w-[1920px] mx-auto p-3 sm:p-4">
@@ -761,14 +1249,29 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setShowHeldDrawer(true)}
+                onClick={() => {
+                  setHeldSelectedIdx(0);
+                  setShowHeldDrawer(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#0F172A] cursor-pointer"
               >
                 <PauseCircle className="w-4 h-4 text-[#B45309]" />
-                <span>Held Queue (F9)</span>
+                <span>Held Queue</span>
+                <kbd className="font-mono-num text-[10px] px-1 rounded border border-[#CBD5E1] bg-[#F8FAFC] text-[#475569]">F9</kbd>
                 <span className="font-mono-num px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#B45309] text-[11px] font-semibold">
                   {heldBills.length}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCheatSheet(true)}
+                title="View zero-mouse keyboard shortcuts (F1)"
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-md border border-[#CBD5E1] bg-white hover:bg-[#F0FDFA] text-xs font-medium text-[#0F766E] cursor-pointer"
+              >
+                <Keyboard className="w-4 h-4" />
+                <span className="hidden sm:inline">Shortcuts</span>
+                <kbd className="font-mono-num text-[10px] px-1 rounded border border-[#99F6E4] bg-[#F0FDFA]">F1</kbd>
               </button>
 
               <button
@@ -796,6 +1299,9 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                     return (
                       <div
                         key={entry.item.id}
+                        ref={(el) => {
+                          searchResultRefs.current[idx] = el;
+                        }}
                         onClick={() => addItemToCart(entry)}
                         onMouseEnter={() => setHighlightedIdx(idx)}
                         className={`w-full text-left px-3 py-2 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
@@ -927,7 +1433,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E2E8F0] text-xs">
-                    {totals.finalLines.map(({ line, selectedBatch, lineTotal }) => {
+                    {totals.finalLines.map(({ line, selectedBatch, lineTotal }, rowIdx) => {
                       const item = line.posItem.item;
                       const batches = line.posItem.validBatches;
                       const badge = formatScheduleBadge(item.drugSchedule);
@@ -945,9 +1451,18 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                         ? selectedBatch?.baseUnitsAvailable ?? 0
                         : line.posItem.totalAvailableBaseUnits;
                       const overStock = neededUnits > maxAvailable;
+                      const isActiveRow = activeCartRowIdx === rowIdx;
 
                       return (
-                        <tr key={line.lineId} className="hover:bg-[#F8FAFC]">
+                        <tr
+                          key={line.lineId}
+                          onClick={() => setActiveCartRowIdx(rowIdx)}
+                          className={
+                            isActiveRow
+                              ? 'bg-[#F0FDFA]/80 ring-1 ring-inset ring-[#0F766E]/40'
+                              : 'hover:bg-[#F8FAFC]'
+                          }
+                        >
                           <td className="py-2.5 px-3 min-w-[180px]">
                             <div className="flex items-center gap-1.5">
                               <span className="font-semibold text-[#0F172A]">{item.brandName}</span>
@@ -1001,6 +1516,12 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
                           <td className="py-2.5 px-2 min-w-[185px]">
                             <select
+                              ref={(el) => {
+                                if (!cartCellRefs.current[line.lineId]) cartCellRefs.current[line.lineId] = [];
+                                cartCellRefs.current[line.lineId][0] = el;
+                              }}
+                              onFocus={() => setActiveCartRowIdx(rowIdx)}
+                              onKeyDown={(e) => handleCartCellKeyDown(e, rowIdx, 0, line)}
                               value={line.requestedBatchId ?? ''}
                               onChange={(e) => {
                                 const val = e.target.value ? Number(e.target.value) : null;
@@ -1030,9 +1551,20 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
                           <td className="py-2.5 px-2 whitespace-nowrap">
                             {item.unitsPerPack > 1 ? (
-                              <div className="inline-flex rounded border border-[#CBD5E1] bg-white overflow-hidden">
+                              <div
+                                tabIndex={0}
+                                ref={(el) => {
+                                  if (!cartCellRefs.current[line.lineId]) cartCellRefs.current[line.lineId] = [];
+                                  cartCellRefs.current[line.lineId][1] = el;
+                                }}
+                                onFocus={() => setActiveCartRowIdx(rowIdx)}
+                                onKeyDown={(e) => handleCartCellKeyDown(e, rowIdx, 1, line)}
+                                title="Press Space to toggle Strip vs Pack"
+                                className="inline-flex rounded border border-[#CBD5E1] bg-white overflow-hidden focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                              >
                                 <button
                                   type="button"
+                                  tabIndex={-1}
                                   onClick={() =>
                                     setCart((prev) =>
                                       prev.map((c) =>
@@ -1050,6 +1582,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  tabIndex={-1}
                                   onClick={() =>
                                     setCart((prev) =>
                                       prev.map((c) =>
@@ -1067,7 +1600,16 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                                 </button>
                               </div>
                             ) : (
-                              <span className="text-[11px] text-[#475569] font-medium">
+                              <span
+                                tabIndex={0}
+                                ref={(el) => {
+                                  if (!cartCellRefs.current[line.lineId]) cartCellRefs.current[line.lineId] = [];
+                                  cartCellRefs.current[line.lineId][1] = el;
+                                }}
+                                onFocus={() => setActiveCartRowIdx(rowIdx)}
+                                onKeyDown={(e) => handleCartCellKeyDown(e, rowIdx, 1, line)}
+                                className="text-[11px] text-[#475569] font-medium focus:outline-none focus:ring-1 focus:ring-[#0F766E] rounded px-1"
+                              >
                                 {formatUnitLabel(item.unitType, item.dosageForm, 'PACK', 1)}
                               </span>
                             )}
@@ -1077,6 +1619,7 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                             <div className="inline-flex items-center border border-[#CBD5E1] rounded bg-white">
                               <button
                                 type="button"
+                                tabIndex={-1}
                                 onClick={() =>
                                   setCart((prev) =>
                                     prev.map((c) =>
@@ -1091,6 +1634,12 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                                 -
                               </button>
                               <input
+                                ref={(el) => {
+                                  if (!cartCellRefs.current[line.lineId]) cartCellRefs.current[line.lineId] = [];
+                                  cartCellRefs.current[line.lineId][2] = el;
+                                }}
+                                onFocus={() => setActiveCartRowIdx(rowIdx)}
+                                onKeyDown={(e) => handleCartCellKeyDown(e, rowIdx, 2, line)}
                                 type="number"
                                 min={1}
                                 value={line.quantity}
@@ -1102,10 +1651,11 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                                     )
                                   );
                                 }}
-                                className="w-12 text-center font-mono-num text-xs py-1 focus:outline-none"
+                                className="w-12 text-center font-mono-num text-xs py-1 focus:outline-none focus:bg-[#F0FDFA]"
                               />
                               <button
                                 type="button"
+                                tabIndex={-1}
                                 onClick={() =>
                                   setCart((prev) =>
                                     prev.map((c) =>
@@ -1122,6 +1672,12 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
                           <td className="py-2.5 px-2 text-center">
                             <input
+                              ref={(el) => {
+                                if (!cartCellRefs.current[line.lineId]) cartCellRefs.current[line.lineId] = [];
+                                cartCellRefs.current[line.lineId][3] = el;
+                              }}
+                              onFocus={() => setActiveCartRowIdx(rowIdx)}
+                              onKeyDown={(e) => handleCartCellKeyDown(e, rowIdx, 3, line)}
                               type="number"
                               min={1}
                               max={365}
@@ -1145,6 +1701,12 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
                           <td className="py-2.5 px-2 text-right">
                             <input
+                              ref={(el) => {
+                                if (!cartCellRefs.current[line.lineId]) cartCellRefs.current[line.lineId] = [];
+                                cartCellRefs.current[line.lineId][4] = el;
+                              }}
+                              onFocus={() => setActiveCartRowIdx(rowIdx)}
+                              onKeyDown={(e) => handleCartCellKeyDown(e, rowIdx, 4, line)}
                               type="number"
                               min={0}
                               max={100}
@@ -1172,12 +1734,18 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
 
                           <td className="py-2.5 px-2 text-right">
                             <button
+                              ref={(el) => {
+                                if (!cartCellRefs.current[line.lineId]) cartCellRefs.current[line.lineId] = [];
+                                cartCellRefs.current[line.lineId][5] = el;
+                              }}
+                              onFocus={() => setActiveCartRowIdx(rowIdx)}
+                              onKeyDown={(e) => handleCartCellKeyDown(e, rowIdx, 5, line)}
                               type="button"
                               onClick={() =>
                                 setCart((prev) => prev.filter((c) => c.lineId !== line.lineId))
                               }
-                              title="Remove item"
-                              className="p-1 text-[#94A3B8] hover:text-[#B91C1C] cursor-pointer"
+                              title="Remove item (Del)"
+                              className="p-1 text-[#94A3B8] hover:text-[#B91C1C] focus:outline-none focus:ring-1 focus:ring-[#B91C1C] rounded cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1237,23 +1805,36 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-[#334155] inline-flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-[#0F766E]" />
-                <span>Customer & Khata Account</span>
+                <span>Customer &amp; Khata</span>
+                <kbd className="font-mono-num text-[9px] px-1 rounded border border-[#CBD5E1] bg-[#F8FAFC]">F3</kbd>
               </div>
-              {selectedCustomer && (
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => void handleRefillCustomerRx(selectedCustomer.id)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F0FDFA] border border-[#99F6E4] text-[11px] font-semibold text-[#0F766E] hover:bg-[#CCFBF1] cursor-pointer"
+                  onClick={() => setShowQuickCustomerModal(true)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-[10px] font-semibold text-[#0F766E] cursor-pointer"
+                  title="Quick Register Customer (Alt+N)"
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Refill Last Rx</span>
+                  <UserPlus className="w-3 h-3" />
+                  <span>New (Alt+N)</span>
                 </button>
-              )}
+                {selectedCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRefillCustomerRx(selectedCustomer.id)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F0FDFA] border border-[#99F6E4] text-[11px] font-semibold text-[#0F766E] hover:bg-[#CCFBF1] cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Refill Last Rx</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {customers.length > 0 && (
               <div>
                 <select
+                  ref={customerSelectRef}
                   aria-label="Select Registered Customer"
                   value={selectedCustomerId ?? ''}
                   onChange={(e) => {
@@ -1349,8 +1930,11 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-[11px] text-[#64748B] mb-0.5">Bill Discount %</label>
+                <label className="block text-[11px] text-[#64748B] mb-0.5">
+                  Bill Discount % <kbd className="font-mono-num text-[9px] px-1 rounded border border-[#CBD5E1] bg-[#F8FAFC]">F6</kbd>
+                </label>
                 <input
+                  ref={billDiscountRef}
                   type="number"
                   min={0}
                   max={100}
@@ -1404,45 +1988,42 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
               </div>
             </div>
 
-            {/* Split Payment Builder */}
+            {/* Split Payment & Cross-Border INR Tender Builder */}
             <div className="pt-3 border-t border-[#E2E8F0] space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#334155]">
                   <CreditCard className="w-3.5 h-3.5 text-[#0F766E]" />
-                  Payment Split
+                  <span>Payment</span>
+                  <kbd className="font-mono-num text-[9px] px-1 rounded border border-[#CBD5E1] bg-[#F8FAFC]">F8</kbd>
                 </span>
                 <div className="flex items-center gap-2">
+                  {secondaryEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => togglePaymentRowCurrency()}
+                      title="Toggle NPR <-> INR Tender (F7)"
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
+                        payments.some((p) => p.tenderCurrency === 'INR')
+                          ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
+                          : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155]'
+                      }`}
+                    >
+                      <span>{payments.some((p) => p.tenderCurrency === 'INR') ? 'INR' : 'NPR'}</span>
+                      <kbd className="font-mono-num text-[9px] opacity-80">F7</kbd>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsPaymentManuallyEdited(false);
-                      setPayments([
-                        {
-                          id: 'pay-1',
-                          paymentMode: payments[0]?.paymentMode ?? 'CASH',
-                          amount: totals.grandTotal.toFixed(2),
-                          referenceNo: '',
-                        },
-                      ]);
-                    }}
+                    onClick={applyExactPayment}
+                    title="Exact Grand Total (Alt+E)"
                     className="text-[11px] font-medium text-[#0F766E] hover:underline cursor-pointer"
                   >
-                    Exact
+                    Exact (Alt+E)
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsPaymentManuallyEdited(true);
-                      setPayments((prev) => [
-                        ...prev,
-                        {
-                          id: `pay-${Date.now()}`,
-                          paymentMode: 'QR_DIGITAL',
-                          amount: totals.balanceDue > 0 ? totals.balanceDue.toFixed(2) : '0.00',
-                          referenceNo: '',
-                        },
-                      ]);
-                    }}
+                    onClick={addPaymentSplitRow}
+                    title="Add Payment Split (Alt++)"
                     className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#334155] hover:text-[#0F172A] cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
@@ -1451,70 +2032,176 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                 </div>
               </div>
 
-              {payments.map((pay) => (
-                <div key={pay.id} className="grid grid-cols-12 gap-1.5 items-center">
-                  <select
-                    value={pay.paymentMode}
-                    onChange={(e) => {
-                      const mode = e.target.value as PaymentMode;
-                      setPayments((prev) =>
-                        prev.map((p) => (p.id === pay.id ? { ...p, paymentMode: mode } : p))
-                      );
-                    }}
-                    className="col-span-5 px-2 py-1.5 text-xs border border-[#CBD5E1] rounded bg-white focus:outline-none focus:border-[#0F766E]"
-                  >
-                    <option value="CASH">Cash</option>
-                    <option value="QR_DIGITAL">QR / Digital</option>
-                    <option value="CARD">Card POS</option>
-                    <option value="CREDIT_ACCOUNT" disabled={selectedCustomerId === null}>
-                      {selectedCustomerId === null ? 'Credit Acct (Select Customer)' : 'Credit Acct (Khata)'}
-                    </option>
-                  </select>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={pay.amount}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setIsPaymentManuallyEdited(true);
-                      setPayments((prev) =>
-                        prev.map((p) => (p.id === pay.id ? { ...p, amount: val } : p))
-                      );
-                    }}
-                    placeholder="0.00"
-                    className="col-span-4 px-2 py-1.5 text-xs font-mono-num text-right border border-[#CBD5E1] rounded focus:outline-none focus:border-[#0F766E]"
-                  />
-                  <input
-                    type="text"
-                    value={pay.referenceNo}
-                    onChange={(e) => {
-                      const ref = e.target.value;
-                      setPayments((prev) =>
-                        prev.map((p) => (p.id === pay.id ? { ...p, referenceNo: ref } : p))
-                      );
-                    }}
-                    placeholder="Ref #"
-                    className="col-span-3 px-2 py-1.5 text-xs font-mono-num border border-[#CBD5E1] rounded focus:outline-none focus:border-[#0F766E]"
-                  />
-                </div>
-              ))}
+              {payments.map((pay, payIdx) => {
+                const isInr = pay.tenderCurrency === 'INR';
+                const rowRate = Math.max(0.01, Number.parseFloat(pay.exchangeRateApplied) || liveFxRate);
+                const enteredNum = Math.max(0, Number.parseFloat(pay.amount) || 0);
+                const equivNpr = isInr ? round2(enteredNum * rowRate) : enteredNum;
+                return (
+                  <div key={pay.id} className="space-y-1">
+                    <div className="grid grid-cols-12 gap-1.5 items-center">
+                      <select
+                        value={pay.paymentMode}
+                        onFocus={() => setFocusedPayRowId(pay.id)}
+                        onChange={(e) => {
+                          const mode = e.target.value as PaymentMode;
+                          setPayments((prev) =>
+                            prev.map((p) => (p.id === pay.id ? { ...p, paymentMode: mode } : p))
+                          );
+                        }}
+                        className="col-span-4 px-1.5 py-1.5 text-xs border border-[#CBD5E1] rounded bg-white focus:outline-none focus:border-[#0F766E]"
+                      >
+                        <option value="CASH">Cash</option>
+                        <option value="QR_DIGITAL">QR</option>
+                        <option value="CARD">Card</option>
+                        <option value="CREDIT_ACCOUNT" disabled={selectedCustomerId === null}>
+                          {selectedCustomerId === null ? 'Credit (Select Cust)' : 'Khata Credit'}
+                        </option>
+                      </select>
 
-              <div className="flex justify-between text-xs font-mono-num pt-1">
-                <span className="text-[#475569]">
-                  {totals.balanceDue > 0
-                    ? selectedCustomerId !== null
-                      ? 'Balance Due (Debits Khata)'
-                      : 'Balance Due'
-                    : 'Change Due'}
-                </span>
-                <span
-                  className={`font-semibold ${
-                    totals.balanceDue > 0 ? 'text-[#B91C1C]' : 'text-[#047857]'
-                  }`}
-                >
-                  {formatMoney(totals.balanceDue > 0 ? totals.balanceDue : totals.changeAmount, currency)}
-                </span>
+                      {secondaryEnabled && pay.paymentMode !== 'CREDIT_ACCOUNT' && (
+                        <button
+                          type="button"
+                          onClick={() => togglePaymentRowCurrency(pay.id)}
+                          title="Switch tender currency NPR <-> INR"
+                          className={`col-span-2 py-1.5 rounded border text-[11px] font-mono-num font-bold cursor-pointer ${
+                            isInr
+                              ? 'bg-[#EFF6FF] border-[#60A5FA] text-[#1D4ED8]'
+                              : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155]'
+                          }`}
+                        >
+                          {pay.tenderCurrency}
+                        </button>
+                      )}
+
+                      <input
+                        ref={(el) => {
+                          paymentAmountRefs.current[pay.id] = el;
+                        }}
+                        onFocus={() => setFocusedPayRowId(pay.id)}
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={pay.amount}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setIsPaymentManuallyEdited(true);
+                          setPayments((prev) =>
+                            prev.map((p) => (p.id === pay.id ? { ...p, amount: val } : p))
+                          );
+                        }}
+                        placeholder={isInr ? 'INR 0.00' : '0.00'}
+                        className={`${
+                          secondaryEnabled && pay.paymentMode !== 'CREDIT_ACCOUNT' ? 'col-span-3' : 'col-span-5'
+                        } px-2 py-1.5 text-xs font-mono-num text-right border border-[#CBD5E1] rounded focus:outline-none focus:border-[#0F766E]`}
+                      />
+                      <input
+                        type="text"
+                        value={pay.referenceNo}
+                        onFocus={() => setFocusedPayRowId(pay.id)}
+                        onChange={(e) => {
+                          const ref = e.target.value;
+                          setPayments((prev) =>
+                            prev.map((p) => (p.id === pay.id ? { ...p, referenceNo: ref } : p))
+                          );
+                        }}
+                        placeholder="Ref #"
+                        className="col-span-2 px-1.5 py-1.5 text-xs font-mono-num border border-[#CBD5E1] rounded focus:outline-none focus:border-[#0F766E]"
+                      />
+                      <button
+                        type="button"
+                        disabled={payments.length <= 1}
+                        onClick={() => setPayments((prev) => prev.filter((p) => p.id !== pay.id))}
+                        className="col-span-1 flex justify-center text-[#94A3B8] hover:text-[#B91C1C] disabled:opacity-30 cursor-pointer"
+                        title={payIdx > 0 ? 'Remove split' : ''}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {isInr && pay.paymentMode !== 'CREDIT_ACCOUNT' && (
+                      <div className="px-2 py-1.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[10px] font-mono-num flex flex-wrap items-center justify-between gap-1.5 text-[#1E3A8A]">
+                        <div className="flex items-center gap-1">
+                          <span>1 INR =</span>
+                          <input
+                            type="number"
+                            min={0.01}
+                            step="0.0001"
+                            disabled={!allowCashierFxOverride}
+                            value={pay.exchangeRateApplied}
+                            onChange={(e) => {
+                              const rateVal = e.target.value;
+                              setPayments((prev) =>
+                                prev.map((p) =>
+                                  p.id === pay.id ? { ...p, exchangeRateApplied: rateVal } : p
+                                )
+                              );
+                            }}
+                            className="w-16 px-1 py-0.5 rounded border border-[#93C5FD] bg-white text-center font-bold disabled:bg-[#E2E8F0]"
+                          />
+                          <span>NPR</span>
+                        </div>
+                        <span>
+                          Req INR {(totals.grandTotal / rowRate).toFixed(2)} · Eq{' '}
+                          <strong>NPR {equivNpr.toFixed(2)}</strong>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              <div className="space-y-1 pt-1 border-t border-[#F1F5F9]">
+                <div className="flex justify-between items-center text-xs font-mono-num">
+                  <span className="text-[#475569]">
+                    {totals.balanceDue > 0
+                      ? selectedCustomerId !== null
+                        ? 'Balance Due (Debits Khata)'
+                        : 'Balance Due'
+                      : 'Change Due'}
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      totals.balanceDue > 0 ? 'text-[#B91C1C]' : 'text-[#047857]'
+                    }`}
+                  >
+                    {totals.balanceDue > 0
+                      ? formatMoney(totals.balanceDue, currency)
+                      : changeCurrency === 'INR'
+                        ? `INR ${round2(totals.changeAmount / liveFxRate).toFixed(2)} (eq. ${formatMoney(totals.changeAmount, currency)})`
+                        : formatMoney(totals.changeAmount, currency)}
+                  </span>
+                </div>
+
+                {secondaryEnabled && totals.changeAmount > 0 && (
+                  <div className="flex items-center justify-between text-[10px] text-[#475569]">
+                    <span>Return Change In Currency:</span>
+                    <div className="inline-flex rounded border border-[#CBD5E1] overflow-hidden font-mono-num font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setChangeCurrency('NPR')}
+                        className={`px-2 py-0.5 cursor-pointer ${
+                          changeCurrency === 'NPR'
+                            ? 'bg-[#0F766E] text-white'
+                            : 'bg-white text-[#475569]'
+                        }`}
+                      >
+                        NPR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setChangeCurrency('INR')}
+                        className={`px-2 py-0.5 cursor-pointer ${
+                          changeCurrency === 'INR'
+                            ? 'bg-[#1D4ED8] text-white'
+                            : 'bg-white text-[#475569]'
+                        }`}
+                      >
+                        INR
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               {cart.length > 0 &&
                 selectedCustomerId === null &&
@@ -1582,10 +2269,15 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                   No held bills right now. Press <kbd className="font-mono-num px-1 border rounded">F4</kbd> during billing to park a customer cart.
                 </div>
               ) : (
-                heldBills.map((hb) => {
+                heldBills.map((hb, hbIdx) => {
                   const dt = formatDualDate(hb.updatedAt, storeSettings.calendarMode);
+                  const isSelected = hbIdx === heldSelectedIdx;
                   return (
-                    <div key={hb.id} className="p-3.5 hover:bg-[#F8FAFC] space-y-2">
+                    <div
+                      key={hb.id}
+                      onMouseEnter={() => setHeldSelectedIdx(hbIdx)}
+                      className={`p-3.5 space-y-2 ${isSelected ? 'bg-[#F0FDFA]' : 'hover:bg-[#F8FAFC]'}`}
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="text-sm font-semibold text-[#0F172A]">{hb.holdLabel}</div>
@@ -1670,14 +2362,21 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                   No other in-stock medicines share exact generic salt "{subModalSource.item.genericSalt}".
                 </div>
               ) : (
-                substitutes.map((alt) => {
+                substitutes.map((alt, altIdx) => {
                   const earliest = alt.validBatches[0];
                   const altMargin = alt.estimatedMarginPercent;
                   const srcMargin = subModalSource.sourceMarginPercent;
                   const isHigherMargin =
                     altMargin != null && srcMargin != null && altMargin > srcMargin + 1;
+                  const isSubHighlighted = altIdx === subSelectedIdx;
                   return (
-                    <div key={alt.item.id} className="p-3 flex items-center justify-between gap-3 hover:bg-[#F8FAFC]">
+                    <div
+                      key={alt.item.id}
+                      onMouseEnter={() => setSubSelectedIdx(altIdx)}
+                      className={`p-3 flex items-center justify-between gap-3 ${
+                        isSubHighlighted ? 'bg-[#F0FDFA]' : 'hover:bg-[#F8FAFC]'
+                      }`}
+                    >
                       <div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-[#0F172A]">
@@ -1730,9 +2429,97 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
         </div>
       )}
 
+      {/* Quick Register Customer Modal (Alt+N) */}
+      {showQuickCustomerModal && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-sm overflow-hidden shadow-xl">
+            <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Quick Register Khata Customer
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowQuickCustomerModal(false)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4 text-[#64748B]" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleQuickRegisterCustomer(e)} className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-medium text-[#334155] mb-1">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={quickCustName}
+                  onChange={(e) => setQuickCustName(e.target.value)}
+                  placeholder="Patient / Customer Name"
+                  className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Mobile (+977)</label>
+                  <input
+                    type="text"
+                    value={quickCustPhone}
+                    onChange={(e) => setQuickCustPhone(e.target.value)}
+                    placeholder="98..."
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#334155] mb-1">Credit Limit ({currency})</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="100"
+                    value={quickCustLimit}
+                    onChange={(e) => setQuickCustLimit(e.target.value)}
+                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickCustomerModal(false)}
+                  className="px-3 py-1.5 border border-[#CBD5E1] rounded cursor-pointer"
+                >
+                  Cancel (Esc)
+                </button>
+                <button
+                  type="submit"
+                  disabled={quickCustSaving}
+                  className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white rounded font-semibold cursor-pointer"
+                >
+                  {quickCustSaving ? 'Saving...' : 'Save & Select (Enter)'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Zero-Mouse Keyboard Shortcuts Cheat Sheet Modal (F1) */}
+      <PosKeyboardCheatSheetModal
+        isOpen={showCheatSheet}
+        onClose={() => {
+          setShowCheatSheet(false);
+          requestAnimationFrame(() => searchInputRef.current?.focus());
+        }}
+      />
+
       {/* Printable 80MM / 58MM / A4 Receipt Modal */}
       {previewBill && (
-        <ReceiptPreviewModal bill={previewBill} onClose={() => setPreviewBill(null)} />
+        <ReceiptPreviewModal
+          bill={previewBill}
+          onClose={() => {
+            setPreviewBill(null);
+            requestAnimationFrame(() => searchInputRef.current?.focus());
+          }}
+        />
       )}
     </div>
   );

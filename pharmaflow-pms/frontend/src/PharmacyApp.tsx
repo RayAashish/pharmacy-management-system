@@ -507,13 +507,13 @@ export const PharmacyApp: React.FC = () => {
           <div className="flex justify-center">
             <StoreLogo
               logoUrl={storeSettings?.logoUrl ?? '/logo.svg'}
-              storeName={storeSettings?.storeName ?? 'PharmaFlow'}
+              storeName={storeSettings?.storeName ?? 'NepalPharma'}
               size={44}
             />
           </div>
           <div>
             <h1 className="text-base font-semibold text-[#0F172A]">
-              {storeSettings?.storeName ?? 'PharmaFlow'}
+              {storeSettings?.storeName ?? 'NepalPharma'}
             </h1>
             <p className="text-xs text-[#64748B] mt-1">
               Restoring active session (@{user?.username ?? 'operator'}) · Starting local services...
@@ -521,7 +521,7 @@ export const PharmacyApp: React.FC = () => {
           </div>
           <div className="px-3 py-2.5 rounded-lg bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-xs font-medium flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            <span>{desktopStatus?.message ?? 'Connecting to PharmaFlow API server...'}</span>
+            <span>{desktopStatus?.message ?? 'Connecting to NepalPharma API server...'}</span>
           </div>
           {desktopStatus?.state === 'ERROR' && (
             <div className="px-3 py-2 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-xs flex items-center gap-2 text-left">

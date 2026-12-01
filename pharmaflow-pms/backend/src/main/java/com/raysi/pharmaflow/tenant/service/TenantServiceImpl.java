@@ -12,6 +12,7 @@ import com.raysi.pharmaflow.common.security.TenantContext;
 import com.raysi.pharmaflow.compliance.dto.ComplianceDtos;
 import com.raysi.pharmaflow.compliance.model.AuditLog;
 import com.raysi.pharmaflow.compliance.repository.AuditLogRepository;
+import com.raysi.pharmaflow.compliance.service.UniversalRevisionService;
 import com.raysi.pharmaflow.tenant.dto.TenantDtos;
 import com.raysi.pharmaflow.tenant.model.CalendarMode;
 import com.raysi.pharmaflow.tenant.model.EmailVerificationOtp;
@@ -34,11 +35,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -58,6 +63,7 @@ public class TenantServiceImpl implements TenantService {
     private final PasswordEncoder passwordEncoder;
     private final UsernameAvailabilityService usernameAvailabilityService;
     private final RegistrationOtpService registrationOtpService;
+    private final UniversalRevisionService revisionService;
     private final ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
     private final JdbcTemplate jdbcTemplate;
@@ -72,6 +78,7 @@ public class TenantServiceImpl implements TenantService {
             PasswordEncoder passwordEncoder,
             UsernameAvailabilityService usernameAvailabilityService,
             RegistrationOtpService registrationOtpService,
+            UniversalRevisionService revisionService,
             ApplicationEventPublisher eventPublisher,
             ObjectMapper objectMapper,
             JdbcTemplate jdbcTemplate
@@ -85,6 +92,7 @@ public class TenantServiceImpl implements TenantService {
         this.passwordEncoder = passwordEncoder;
         this.usernameAvailabilityService = usernameAvailabilityService;
         this.registrationOtpService = registrationOtpService;
+        this.revisionService = revisionService;
         this.eventPublisher = eventPublisher;
         this.objectMapper = objectMapper;
         this.jdbcTemplate = jdbcTemplate;
@@ -183,8 +191,8 @@ public class TenantServiceImpl implements TenantService {
             return new TenantDtos.StoreSettingsDto(
                     TenantContext.PLATFORM_TENANT_ID,
                     TenantContext.PLATFORM_TENANT_SLUG,
-                    "PharmaFlow SaaS Control Plane",
-                    "PharmaFlow Cloud Control Plane",
+                    "NepalPharma SaaS Control Plane",
+                    "NepalPharma Cloud Control Plane",
                     "Multi-Tenant Pharmacy Operations & Cloud Backup Console",
                     "/logo.svg",
                     "PLATFORM-ROOT",
@@ -192,11 +200,11 @@ public class TenantServiceImpl implements TenantService {
                     "Cloud Control Plane",
                     "+0000000000",
                     "superadmin@pharmaflow.io",
-                    "PharmaFlow SaaS Platform",
+                    "Powered by NepalPharma",
                     PaperSize.A4,
                     CalendarMode.AD_ONLY,
                     "2026-27",
-                    "$",
+                    "Rs",
                     Instant.now()
             );
         }
@@ -222,6 +230,7 @@ public class TenantServiceImpl implements TenantService {
 
         TenantSettings settings = loadSettings(tenantId);
         TenantDtos.StoreSettingsDto before = toDto(settings, tenantSlug);
+        Map<String, Object> beforeSnap = storeSettingsSnapshot(settings);
 
         settings.setStoreName(req.storeName().trim());
         settings.setLegalName(req.legalName().trim());
@@ -240,9 +249,30 @@ public class TenantServiceImpl implements TenantService {
         if (req.autoRefillRemindersEnabled() != null) {
             settings.setAutoRefillRemindersEnabled(req.autoRefillRemindersEnabled());
         }
+        if (req.baseCurrency() != null && !req.baseCurrency().isBlank()) {
+            settings.setBaseCurrency(req.baseCurrency().trim().toUpperCase(Locale.ROOT));
+        }
+        if (req.secondaryCurrencyEnabled() != null) {
+            settings.setSecondaryCurrencyEnabled(req.secondaryCurrencyEnabled());
+        }
+        if (req.secondaryCurrencyCode() != null && !req.secondaryCurrencyCode().isBlank()) {
+            settings.setSecondaryCurrencyCode(req.secondaryCurrencyCode().trim().toUpperCase(Locale.ROOT));
+        }
+        if (req.fxRateMode() != null && !req.fxRateMode().isBlank()) {
+            settings.setFxRateMode(normalizeFxMode(req.fxRateMode()));
+        }
+        if (req.officialPeggedRate() != null) {
+            settings.setOfficialPeggedRate(req.officialPeggedRate().setScale(4, RoundingMode.HALF_UP));
+        }
+        if (req.customFxRate() != null) {
+            settings.setCustomFxRate(req.customFxRate().setScale(4, RoundingMode.HALF_UP));
+        }
+        if (req.allowCashierFxOverride() != null) {
+            settings.setAllowCashierFxOverride(req.allowCashierFxOverride());
+        }
         settings.setUpdatedAt(Instant.now());
 
-        TenantSettings saved = tenantSettingsRepository.save(settings);
+        TenantSettings saved = tenantSettingsRepository.saveAndFlush(settings);
 
         tenantRepository.findById(tenantId).ifPresent(t -> {
             t.setPharmacyName(saved.getStoreName());
@@ -255,6 +285,30 @@ public class TenantServiceImpl implements TenantService {
         });
 
         TenantDtos.StoreSettingsDto after = toDto(saved, tenantSlug);
+        Map<String, Object> afterSnap = storeSettingsSnapshot(saved);
+
+        revisionService.recordRevision(
+                tenantId,
+                "STORE_SETTINGS",
+                tenantId.toString(),
+                saved.getStoreName(),
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                STORE_SETTINGS_FIELD_SPECS,
+                "Store & receipt configuration saved"
+        );
+        revisionService.recordRevision(
+                tenantId,
+                "EXCHANGE_RATE",
+                tenantId.toString(),
+                saved.getBaseCurrency() + " <-> " + saved.getSecondaryCurrencyCode(),
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                FX_FIELD_SPECS,
+                "FX rate settings updated via Store Profile"
+        );
 
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
@@ -270,6 +324,55 @@ public class TenantServiceImpl implements TenantService {
         eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "SETTINGS_UPDATED"));
 
         return after;
+    }
+
+    @Override
+    @Transactional
+    public TenantDtos.StoreSettingsDto updateExchangeRateSettings(TenantDtos.UpdateExchangeRateRequest req) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        String tenantSlug = SecurityUtils.currentTenantSlug();
+        TenantSettings settings = loadSettings(tenantId);
+        Map<String, Object> beforeSnap = storeSettingsSnapshot(settings);
+
+        settings.setBaseCurrency(req.baseCurrency().trim().toUpperCase(Locale.ROOT));
+        settings.setSecondaryCurrencyEnabled(req.secondaryCurrencyEnabled());
+        settings.setSecondaryCurrencyCode(req.secondaryCurrencyCode().trim().toUpperCase(Locale.ROOT));
+        settings.setFxRateMode(normalizeFxMode(req.fxRateMode()));
+        settings.setOfficialPeggedRate(req.officialPeggedRate().setScale(4, RoundingMode.HALF_UP));
+        settings.setCustomFxRate(req.customFxRate().setScale(4, RoundingMode.HALF_UP));
+        settings.setAllowCashierFxOverride(req.allowCashierFxOverride());
+        settings.setUpdatedAt(Instant.now());
+
+        TenantSettings saved = tenantSettingsRepository.saveAndFlush(settings);
+        Map<String, Object> afterSnap = storeSettingsSnapshot(saved);
+        TenantDtos.StoreSettingsDto dto = toDto(saved, tenantSlug);
+
+        revisionService.recordRevision(
+                tenantId,
+                "EXCHANGE_RATE",
+                tenantId.toString(),
+                saved.getBaseCurrency() + " <-> " + saved.getSecondaryCurrencyCode(),
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                FX_FIELD_SPECS,
+                req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "Updated cross-border FX configuration"
+        );
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.EXCHANGE_RATE_UPDATED,
+                "ExchangeRateSettings",
+                tenantId.toString(),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Updated FX configuration (" + saved.getFxRateMode() + ", 1 " + saved.getSecondaryCurrencyCode()
+                        + " = " + ("CUSTOM".equalsIgnoreCase(saved.getFxRateMode()) ? saved.getCustomFxRate() : saved.getOfficialPeggedRate())
+                        + " " + saved.getBaseCurrency() + ")",
+                beforeSnap,
+                afterSnap
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "SETTINGS_UPDATED"));
+        return dto;
     }
 
     @Override
@@ -309,10 +412,21 @@ public class TenantServiceImpl implements TenantService {
             throw new BusinessRuleException("DUPLICATE_TERMINAL", "Terminal code already exists: " + code);
         }
         TerminalType type = request.terminalType() != null ? request.terminalType() : TerminalType.HYBRID;
-        Terminal saved = terminalRepository.save(
+        Terminal saved = terminalRepository.saveAndFlush(
                 new Terminal(tenantId, code, displayName, type, request.receiptPaperSize())
         );
         TenantDtos.TerminalDto dto = toTerminalDto(saved);
+        revisionService.recordRevision(
+                tenantId,
+                "TERMINAL",
+                String.valueOf(Objects.requireNonNull(saved.getId())),
+                dto.displayName(),
+                "CREATED",
+                Map.of(),
+                terminalSnapshot(saved),
+                TERMINAL_FIELD_SPECS,
+                "Added counter terminal " + dto.code()
+        );
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
                 AuditLogEvent.AuditActionType.TERMINAL_UPDATED,
@@ -339,10 +453,23 @@ public class TenantServiceImpl implements TenantService {
             throw new BusinessRuleException("INVALID_TERMINAL_NAME", "Counter display name is required");
         }
         TenantDtos.TerminalDto before = toTerminalDto(terminal);
+        Map<String, Object> beforeSnap = terminalSnapshot(terminal);
         terminal.setName(rawDisplay.trim());
         terminal.setTerminalType(request.terminalType());
         terminal.setReceiptPaperSize(request.receiptPaperSize());
-        TenantDtos.TerminalDto after = toTerminalDto(terminalRepository.save(terminal));
+        Terminal savedTerm = terminalRepository.saveAndFlush(terminal);
+        TenantDtos.TerminalDto after = toTerminalDto(savedTerm);
+        revisionService.recordRevision(
+                tenantId,
+                "TERMINAL",
+                String.valueOf(id),
+                after.displayName(),
+                "UPDATED",
+                beforeSnap,
+                terminalSnapshot(savedTerm),
+                TERMINAL_FIELD_SPECS,
+                null
+        );
 
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
@@ -372,8 +499,21 @@ public class TenantServiceImpl implements TenantService {
             }
         }
         TenantDtos.TerminalDto before = toTerminalDto(terminal);
+        Map<String, Object> beforeSnap = terminalSnapshot(terminal);
         terminal.setActive(active);
-        TenantDtos.TerminalDto after = toTerminalDto(terminalRepository.save(terminal));
+        Terminal savedTerm = terminalRepository.saveAndFlush(terminal);
+        TenantDtos.TerminalDto after = toTerminalDto(savedTerm);
+        revisionService.recordRevision(
+                tenantId,
+                "TERMINAL",
+                String.valueOf(id),
+                after.displayName(),
+                "UPDATED",
+                beforeSnap,
+                terminalSnapshot(savedTerm),
+                TERMINAL_FIELD_SPECS,
+                (active ? "Activated" : "Deactivated") + " counter terminal"
+        );
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
                 AuditLogEvent.AuditActionType.TERMINAL_UPDATED,
@@ -489,11 +629,22 @@ public class TenantServiceImpl implements TenantService {
                 ? passwordEncoder.encode(validateOptionalPin(request.pin()))
                 : null;
         String email = request.email() != null && !request.email().isBlank() ? request.email().trim().toLowerCase() : null;
-        UserAccount created = userAccountRepository.save(
+        UserAccount created = userAccountRepository.saveAndFlush(
                 new UserAccount(tenantId, username, email, request.fullName().trim(), passwordHash, pinHash, request.role())
         );
         usernameAvailabilityService.registerUsername(username);
         TenantDtos.UserAccountDto dto = toUserDto(created, tenantSlug);
+        revisionService.recordRevision(
+                tenantId,
+                "STAFF_USER",
+                String.valueOf(dto.id()),
+                dto.fullName() + " (@" + dto.username() + ")",
+                "CREATED",
+                Map.of(),
+                staffSnapshot(created),
+                STAFF_FIELD_SPECS,
+                "Created staff account (" + dto.role() + ")"
+        );
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
                 AuditLogEvent.AuditActionType.STAFF_CREATED,
@@ -530,6 +681,7 @@ public class TenantServiceImpl implements TenantService {
             }
         }
         TenantDtos.UserAccountDto before = toUserDto(user, tenantSlug);
+        Map<String, Object> beforeSnap = staffSnapshot(user);
         user.setFullName(request.fullName().trim());
         if (request.email() != null) {
             user.setEmail(request.email().isBlank() ? null : request.email().trim().toLowerCase());
@@ -538,9 +690,12 @@ public class TenantServiceImpl implements TenantService {
         user.setActive(request.active());
 
         boolean credentialsTouched = false;
+        boolean passwordRotated = false;
+        boolean pinRotated = false;
         if (request.password() != null && !request.password().isBlank()) {
             user.setPasswordHash(passwordEncoder.encode(request.password()));
             credentialsTouched = true;
+            passwordRotated = true;
         }
         if (request.pin() != null && !request.pin().isBlank()) {
             String nextPin = request.confirmPin() != null
@@ -548,13 +703,29 @@ public class TenantServiceImpl implements TenantService {
                     : validateOptionalPin(request.pin());
             user.setPinHash(passwordEncoder.encode(nextPin));
             credentialsTouched = true;
+            pinRotated = true;
         }
         if (credentialsTouched || !request.active()) {
             user.setTokenVersion(user.getTokenVersion() + 1);
             user.setPasswordChangedAt(Instant.now());
         }
         user.setUpdatedAt(Instant.now());
-        TenantDtos.UserAccountDto after = toUserDto(userAccountRepository.save(user), tenantSlug);
+        UserAccount savedUser = userAccountRepository.saveAndFlush(user);
+        TenantDtos.UserAccountDto after = toUserDto(savedUser, tenantSlug);
+        Map<String, Object> afterSnap = staffSnapshot(savedUser);
+        if (passwordRotated) afterSnap.put("passwordHash", "UPDATED-" + savedUser.getTokenVersion());
+        if (pinRotated) afterSnap.put("pinHash", "UPDATED-" + savedUser.getTokenVersion());
+        revisionService.recordRevision(
+                tenantId,
+                "STAFF_USER",
+                String.valueOf(after.id()),
+                after.fullName() + " (@" + after.username() + ")",
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                STAFF_FIELD_SPECS,
+                null
+        );
 
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
@@ -593,6 +764,7 @@ public class TenantServiceImpl implements TenantService {
             throw new BusinessRuleException("CREDENTIAL_REQUIRED", "Provide a new password or new Quick PIN to reset.");
         }
 
+        Map<String, Object> beforeSnap = staffSnapshot(target);
         if (hasNewPass) {
             String validPass = AuthService.validateStrongPasswordAndConfirm(
                     request.newPassword(),
@@ -613,6 +785,20 @@ public class TenantServiceImpl implements TenantService {
         target.setPasswordChangedAt(now);
         target.setUpdatedAt(now);
         UserAccount saved = userAccountRepository.saveAndFlush(target);
+        Map<String, Object> afterSnap = staffSnapshot(saved);
+        if (hasNewPass) afterSnap.put("passwordHash", "RESET-" + saved.getTokenVersion());
+        if (hasNewPin) afterSnap.put("pinHash", "RESET-" + saved.getTokenVersion());
+        revisionService.recordRevision(
+                tenantId,
+                "STAFF_USER",
+                String.valueOf(Objects.requireNonNull(saved.getId())),
+                saved.getFullName() + " (@" + saved.getUsername() + ")",
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                STAFF_FIELD_SPECS,
+                "Credentials reset by admin @" + actor.username()
+        );
 
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
@@ -1017,8 +1203,114 @@ public class TenantServiceImpl implements TenantService {
                 s.getFiscalYearCode(),
                 s.getCurrencySymbol(),
                 s.getUpdatedAt(),
-                s.isAutoRefillRemindersEnabled()
+                s.isAutoRefillRemindersEnabled(),
+                s.getBaseCurrency(),
+                s.isSecondaryCurrencyEnabled(),
+                s.getSecondaryCurrencyCode(),
+                s.getFxRateMode(),
+                s.getOfficialPeggedRate(),
+                s.getCustomFxRate(),
+                s.isAllowCashierFxOverride()
         );
+    }
+
+    private static String normalizeFxMode(String raw) {
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("PEGGED_OFFICIAL", "LIVE_AUTO", "CUSTOM").contains(upper)) {
+            throw new BusinessRuleException("INVALID_FX_MODE", "FX rate mode must be PEGGED_OFFICIAL, LIVE_AUTO, or CUSTOM.");
+        }
+        return upper;
+    }
+
+    private static final List<UniversalRevisionService.FieldSpec> STORE_SETTINGS_FIELD_SPECS = List.of(
+            UniversalRevisionService.FieldSpec.of("storeName", "Pharmacy Display Name"),
+            UniversalRevisionService.FieldSpec.of("legalName", "Legal Entity Name"),
+            UniversalRevisionService.FieldSpec.of("tagline", "Tagline"),
+            UniversalRevisionService.FieldSpec.of("logoUrl", "Logo URL"),
+            UniversalRevisionService.FieldSpec.of("licenseNumber", "License Number"),
+            UniversalRevisionService.FieldSpec.of("taxRegistrationNo", "PAN / VAT No."),
+            UniversalRevisionService.FieldSpec.of("address", "Address"),
+            UniversalRevisionService.FieldSpec.of("phone", "Phone"),
+            UniversalRevisionService.FieldSpec.of("email", "Email"),
+            UniversalRevisionService.FieldSpec.of("receiptFooter", "Receipt Footer"),
+            UniversalRevisionService.FieldSpec.of("receiptPaperSize", "Paper Size"),
+            UniversalRevisionService.FieldSpec.of("calendarMode", "Calendar Mode"),
+            UniversalRevisionService.FieldSpec.of("fiscalYearCode", "Fiscal Year"),
+            UniversalRevisionService.FieldSpec.of("currencySymbol", "Currency Symbol"),
+            UniversalRevisionService.FieldSpec.of("autoRefillRemindersEnabled", "Auto Refill Reminders")
+    );
+
+    private static final List<UniversalRevisionService.FieldSpec> FX_FIELD_SPECS = List.of(
+            UniversalRevisionService.FieldSpec.of("baseCurrency", "Base Currency"),
+            UniversalRevisionService.FieldSpec.of("secondaryCurrencyEnabled", "Cross-Border Billing"),
+            UniversalRevisionService.FieldSpec.of("secondaryCurrencyCode", "Secondary Currency"),
+            UniversalRevisionService.FieldSpec.of("fxRateMode", "FX Rate Mode"),
+            UniversalRevisionService.FieldSpec.of("officialPeggedRate", "Official Pegged Rate"),
+            UniversalRevisionService.FieldSpec.of("customFxRate", "Custom Counter Rate"),
+            UniversalRevisionService.FieldSpec.of("allowCashierFxOverride", "Allow Cashier Rate Override")
+    );
+
+    private static final List<UniversalRevisionService.FieldSpec> STAFF_FIELD_SPECS = List.of(
+            UniversalRevisionService.FieldSpec.of("fullName", "Full Name"),
+            UniversalRevisionService.FieldSpec.of("email", "Email"),
+            UniversalRevisionService.FieldSpec.of("role", "Role"),
+            UniversalRevisionService.FieldSpec.of("active", "Active Status"),
+            UniversalRevisionService.FieldSpec.masked("passwordHash", "Password"),
+            UniversalRevisionService.FieldSpec.masked("pinHash", "Quick PIN")
+    );
+
+    private static final List<UniversalRevisionService.FieldSpec> TERMINAL_FIELD_SPECS = List.of(
+            UniversalRevisionService.FieldSpec.of("displayName", "Counter Name"),
+            UniversalRevisionService.FieldSpec.of("terminalType", "Terminal Type"),
+            UniversalRevisionService.FieldSpec.of("receiptPaperSize", "Paper Override"),
+            UniversalRevisionService.FieldSpec.of("active", "Active Status")
+    );
+
+    private static Map<String, Object> storeSettingsSnapshot(TenantSettings s) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("storeName", s.getStoreName());
+        snap.put("legalName", s.getLegalName());
+        snap.put("tagline", s.getTagline());
+        snap.put("logoUrl", s.getLogoUrl());
+        snap.put("licenseNumber", s.getLicenseNumber());
+        snap.put("taxRegistrationNo", s.getTaxRegistrationNo());
+        snap.put("address", s.getAddress());
+        snap.put("phone", s.getPhone());
+        snap.put("email", s.getEmail());
+        snap.put("receiptFooter", s.getReceiptFooter());
+        snap.put("receiptPaperSize", s.getReceiptPaperSize().name());
+        snap.put("calendarMode", s.getCalendarMode().name());
+        snap.put("fiscalYearCode", s.getFiscalYearCode());
+        snap.put("currencySymbol", s.getCurrencySymbol());
+        snap.put("autoRefillRemindersEnabled", s.isAutoRefillRemindersEnabled());
+        snap.put("baseCurrency", s.getBaseCurrency());
+        snap.put("secondaryCurrencyEnabled", s.isSecondaryCurrencyEnabled());
+        snap.put("secondaryCurrencyCode", s.getSecondaryCurrencyCode());
+        snap.put("fxRateMode", s.getFxRateMode());
+        snap.put("officialPeggedRate", s.getOfficialPeggedRate());
+        snap.put("customFxRate", s.getCustomFxRate());
+        snap.put("allowCashierFxOverride", s.isAllowCashierFxOverride());
+        return snap;
+    }
+
+    private static Map<String, Object> staffSnapshot(UserAccount u) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("fullName", u.getFullName());
+        snap.put("email", u.getEmail());
+        snap.put("role", u.getRole().name());
+        snap.put("active", u.isActive());
+        snap.put("passwordHash", u.getPasswordHash() != null && !u.getPasswordHash().isBlank() ? "SET" : null);
+        snap.put("pinHash", u.getPinHash() != null && !u.getPinHash().isBlank() ? "SET" : null);
+        return snap;
+    }
+
+    private static Map<String, Object> terminalSnapshot(Terminal t) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("displayName", t.getName());
+        snap.put("terminalType", t.getTerminalType().name());
+        snap.put("receiptPaperSize", t.getReceiptPaperSize() != null ? t.getReceiptPaperSize().name() : null);
+        snap.put("active", t.isActive());
+        return snap;
     }
 
     private TenantDtos.TerminalDto toTerminalDto(Terminal t) {

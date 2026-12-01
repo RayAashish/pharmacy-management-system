@@ -18,8 +18,14 @@ export type AuditActionType =
   | 'BILL_VOIDED'
   | 'STOCK_ADJUSTED'
   | 'PURCHASE_ADDED'
+  | 'PURCHASE_UPDATED'
+  | 'SUPPLIER_UPDATED'
+  | 'BATCH_UPDATED'
+  | 'MEDICINE_CREATED'
+  | 'MEDICINE_UPDATED'
   | 'SETTINGS_UPDATED'
   | 'STORE_PROFILE_UPDATED'
+  | 'EXCHANGE_RATE_UPDATED'
   | 'BACKUP_CREATED'
   | 'BACKUP_RESTORED'
   | 'TERMINAL_UPDATED'
@@ -143,6 +149,13 @@ export interface StoreSettingsDto {
   currencySymbol: string;
   updatedAt: string;
   autoRefillRemindersEnabled?: boolean;
+  baseCurrency?: string;
+  secondaryCurrencyEnabled?: boolean;
+  secondaryCurrencyCode?: string;
+  fxRateMode?: 'PEGGED_OFFICIAL' | 'LIVE_AUTO' | 'CUSTOM' | string;
+  officialPeggedRate?: number;
+  customFxRate?: number;
+  allowCashierFxOverride?: boolean;
 }
 
 export interface SendOtpResponse {
@@ -373,6 +386,63 @@ export interface PurchaseItemDto {
   lineTotal: number;
 }
 
+export type PurchaseSplitPaymentMode =
+  | 'CASH'
+  | 'BANK_TRANSFER'
+  | 'CHEQUE'
+  | 'UPI_ONLINE'
+  | 'FONEPAY_QR'
+  | 'CARD';
+
+export interface PurchasePaymentSplitInput {
+  paymentMode: PurchaseSplitPaymentMode | string;
+  amount: number;
+  referenceNumber?: string | null;
+  chequeDate?: string | null;
+  notes?: string | null;
+}
+
+export interface PurchasePaymentSplitDto {
+  id: string;
+  paymentMode: string;
+  amount: number;
+  referenceNumber: string | null;
+  chequeDate: string | null;
+  notes: string | null;
+  paidAt: string;
+  recordedByUsername: string;
+}
+
+export interface UpdateSupplierRequest {
+  name: string;
+  contactPerson: string;
+  phone: string;
+  taxId: string;
+  address: string;
+  defaultCreditDays: number;
+  gstVatNumber?: string | null;
+  bankOrUpiDetails?: string | null;
+  active: boolean;
+  reason?: string | null;
+}
+
+export interface UpdateBatchRequest {
+  batchNumber: string;
+  expiryDate: string;
+  mrpPerPack: number;
+  purchaseRatePerPack: number;
+  reason?: string | null;
+}
+
+export interface UpdatePurchaseMetadataRequest {
+  invoiceNumber: string;
+  invoiceDate: string;
+  creditDays: number;
+  dueDate?: string | null;
+  notes: string;
+  reason?: string | null;
+}
+
 export interface PurchaseInvoiceDto {
   id: number;
   supplierId: number;
@@ -394,6 +464,7 @@ export interface PurchaseInvoiceDto {
   creditDays?: number;
   dueDate?: string | null;
   paymentReference?: string | null;
+  paymentSplits?: PurchasePaymentSplitDto[];
 }
 
 export interface SupplierLedgerEntryDto {
@@ -427,6 +498,8 @@ export interface RecordSupplierPaymentResponse {
   supplier: SupplierDto;
   ledgerEntry: SupplierLedgerEntryDto;
   settledPurchaseIds: number[];
+  paymentSplits?: PurchasePaymentSplitDto[];
+  ledgerEntries?: SupplierLedgerEntryDto[];
 }
 
 export interface StockAdjustmentDto {
@@ -490,6 +563,11 @@ export interface BillPaymentDto {
   paymentMode: PaymentMode;
   amount: number;
   referenceNo: string;
+  tenderCurrency?: 'NPR' | 'INR' | string;
+  tenderAmount?: number;
+  exchangeRateApplied?: number;
+  changeGivenAmount?: number;
+  changeGivenCurrency?: 'NPR' | 'INR' | string;
 }
 
 export interface SalesBillDto {
@@ -513,6 +591,8 @@ export interface SalesBillDto {
   grandTotal: number;
   paidAmount: number;
   changeAmount: number;
+  changeGivenCurrency?: 'NPR' | 'INR' | string;
+  changeGivenAmount?: number;
   holdLabel: string | null;
   notes: string;
   controlledPatientDetails: ControlledPatientDetails | null;
@@ -732,13 +812,21 @@ export interface RefillChannelDto {
   description: string;
 }
 
+export interface CustomerPaymentSplitItem {
+  paymentMode: string;
+  amount: number;
+  referenceNo?: string | null;
+  chequeDate?: string | null;
+  notes?: string | null;
+}
+
 export interface CustomerCreditPaymentDto {
   offlineQueued?: boolean;
   id: number;
   customerId: number;
   customerName: string;
   amount: number;
-  paymentMode: 'CASH' | 'QR_DIGITAL' | 'CARD' | string;
+  paymentMode: string;
   referenceNo: string;
   notes: string;
   receivedBy: string;
@@ -747,6 +835,9 @@ export interface CustomerCreditPaymentDto {
   terminalDisplayName: string;
   createdAt: string;
   transactionType?: 'REPAYMENT' | 'KHATA_DEBIT' | string;
+  settlementGroupId?: string | null;
+  chequeDate?: string | null;
+  splitEntries?: CustomerCreditPaymentDto[];
 }
 
 export interface SalesReturnItemDto {
@@ -904,6 +995,12 @@ export interface CounterShiftDto {
   openedAt: string;
   closedAt: string | null;
   storeSettings: StoreSettingsDto;
+  openingInrFloat?: number;
+  expectedInrCash?: number;
+  countedInrCash?: number | null;
+  inrCashVariance?: number | null;
+  inrCashReceivedTotal?: number;
+  inrChangeReturnedTotal?: number;
 }
 
 export interface ActiveShiftStatusDto {
@@ -1165,6 +1262,78 @@ export interface InsightsOverviewDto {
   totalDistributorPayables?: number;
   payablesDueNext7Days?: number;
   totalCustomerReceivables?: number;
+  purchaseCashOutflow?: number;
+  purchaseBankOutflow?: number;
+  purchaseTotalPaidOutflow?: number;
+  netOperatingCashInHand?: number;
+  nprCashInDrawer?: number;
+  inrCashInDrawer?: number;
+}
+
+export type AuditEntityType =
+  | 'MEDICINE'
+  | 'BATCH'
+  | 'SUPPLIER'
+  | 'PURCHASE'
+  | 'CUSTOMER'
+  | 'STORE_SETTINGS'
+  | 'STAFF_USER'
+  | 'TERMINAL'
+  | 'EXCHANGE_RATE';
+
+export interface RevisionFieldDiffDto {
+  field: string;
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface EntityRevisionDto {
+  id: string;
+  entityType: AuditEntityType | string;
+  entityId: string;
+  entityLabel: string;
+  actionType: string;
+  changedByUserId: number | null;
+  changedByUsername: string;
+  terminalName: string | null;
+  fieldDiffs: RevisionFieldDiffDto[];
+  previousSnapshot: Record<string, unknown> | null;
+  newSnapshot: Record<string, unknown> | null;
+  changeReason: string | null;
+  changedAt: string;
+}
+
+export interface RevisionPageDto {
+  content: EntityRevisionDto[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  hasNext: boolean;
+}
+
+export interface LiveFxRateResponse {
+  fromCurrency: string;
+  toCurrency: string;
+  rate: number;
+  officialPeggedRate: number;
+  customFxRate: number;
+  activeMode: string;
+  liveFetched: boolean;
+  fetchedAt: string;
+  note: string;
+}
+
+export interface UpdateExchangeRateRequest {
+  baseCurrency: string;
+  secondaryCurrencyEnabled: boolean;
+  secondaryCurrencyCode: string;
+  fxRateMode: 'PEGGED_OFFICIAL' | 'LIVE_AUTO' | 'CUSTOM' | string;
+  officialPeggedRate: number;
+  customFxRate: number;
+  allowCashierFxOverride: boolean;
+  reason?: string | null;
 }
 
 export interface ReplayItemResult {

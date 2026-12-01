@@ -5,10 +5,14 @@ import com.raysi.pharmaflow.catalog.model.DosageForm;
 import com.raysi.pharmaflow.catalog.model.DrugSchedule;
 import com.raysi.pharmaflow.catalog.model.MedicineItem;
 import com.raysi.pharmaflow.catalog.repository.MedicineItemRepository;
+import com.raysi.pharmaflow.common.event.AuditLogEvent;
+import com.raysi.pharmaflow.common.event.TenantDataChangedEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
+import com.raysi.pharmaflow.compliance.service.UniversalRevisionService;
 import org.jspecify.annotations.Nullable;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -41,13 +45,19 @@ public class CatalogServiceImpl implements CatalogService {
     );
 
     private final MedicineItemRepository medicineItemRepository;
+    private final UniversalRevisionService revisionService;
+    private final ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
 
     public CatalogServiceImpl(
             MedicineItemRepository medicineItemRepository,
+            UniversalRevisionService revisionService,
+            ApplicationEventPublisher eventPublisher,
             ObjectMapper objectMapper
     ) {
         this.medicineItemRepository = medicineItemRepository;
+        this.revisionService = revisionService;
+        this.eventPublisher = eventPublisher;
         this.objectMapper = objectMapper;
     }
 
@@ -203,7 +213,33 @@ public class CatalogServiceImpl implements CatalogService {
         applyRequest(item, sku, barcode, request);
         item.setCreatedAt(Instant.now());
         item.setUpdatedAt(Instant.now());
-        return toDto(medicineItemRepository.save(item));
+        MedicineItem saved = medicineItemRepository.saveAndFlush(item);
+        CatalogDtos.MedicineItemDto dto = toDto(saved);
+        Map<String, Object> snap = medicineSnapshot(saved);
+        revisionService.recordRevision(
+                tenantId,
+                "MEDICINE",
+                String.valueOf(Objects.requireNonNull(saved.getId())),
+                saved.getBrandName(),
+                "CREATED",
+                Map.of(),
+                snap,
+                MEDICINE_FIELD_SPECS,
+                "Registered catalog medicine " + saved.getBrandName()
+        );
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.MEDICINE_CREATED,
+                "MedicineItem",
+                String.valueOf(saved.getId()),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Created medicine catalog item " + saved.getBrandName() + " (" + saved.getSku() + ")",
+                null,
+                snap
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "CATALOG_CREATED"));
+        return dto;
     }
 
     @Override
@@ -225,9 +261,72 @@ public class CatalogServiceImpl implements CatalogService {
             throw new BusinessRuleException("DUPLICATE_BARCODE", "Barcode already assigned: " + barcode);
         }
 
+        Map<String, Object> beforeSnap = medicineSnapshot(item);
         applyRequest(item, sku, barcode, request);
         item.setUpdatedAt(Instant.now());
-        return toDto(medicineItemRepository.save(item));
+        MedicineItem saved = medicineItemRepository.saveAndFlush(item);
+        Map<String, Object> afterSnap = medicineSnapshot(saved);
+
+        revisionService.recordRevision(
+                tenantId,
+                "MEDICINE",
+                String.valueOf(id),
+                saved.getBrandName(),
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                MEDICINE_FIELD_SPECS,
+                null
+        );
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.MEDICINE_UPDATED,
+                "MedicineItem",
+                String.valueOf(id),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Updated medicine catalog item " + saved.getBrandName(),
+                beforeSnap,
+                afterSnap
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "CATALOG_UPDATED"));
+        return toDto(saved);
+    }
+
+    private static final List<UniversalRevisionService.FieldSpec> MEDICINE_FIELD_SPECS = List.of(
+            UniversalRevisionService.FieldSpec.of("brandName", "Brand Name"),
+            UniversalRevisionService.FieldSpec.of("genericSalt", "Generic Salt(s)"),
+            UniversalRevisionService.FieldSpec.of("manufacturer", "Manufacturer"),
+            UniversalRevisionService.FieldSpec.of("sku", "SKU"),
+            UniversalRevisionService.FieldSpec.of("barcode", "Barcode"),
+            UniversalRevisionService.FieldSpec.of("dosageForm", "Dosage Form"),
+            UniversalRevisionService.FieldSpec.of("unitType", "Pack Type"),
+            UniversalRevisionService.FieldSpec.of("unitsPerPack", "Units / Pack"),
+            UniversalRevisionService.FieldSpec.of("hsnOrCategoryCode", "HSN / Category"),
+            UniversalRevisionService.FieldSpec.of("taxRatePercent", "Tax %"),
+            UniversalRevisionService.FieldSpec.of("drugSchedule", "Drug Schedule"),
+            UniversalRevisionService.FieldSpec.of("reorderLevelBaseUnits", "Reorder Level"),
+            UniversalRevisionService.FieldSpec.of("defaultCourseDays", "Default Course Days"),
+            UniversalRevisionService.FieldSpec.of("active", "Active Status")
+    );
+
+    private static Map<String, Object> medicineSnapshot(MedicineItem m) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("brandName", m.getBrandName());
+        snap.put("genericSalt", m.getGenericSalt());
+        snap.put("manufacturer", m.getManufacturer());
+        snap.put("sku", m.getSku());
+        snap.put("barcode", m.getBarcode());
+        snap.put("dosageForm", m.getDosageForm().name());
+        snap.put("unitType", m.getUnitType().name());
+        snap.put("unitsPerPack", m.getUnitsPerPack());
+        snap.put("hsnOrCategoryCode", m.getHsnOrCategoryCode());
+        snap.put("taxRatePercent", m.getTaxRatePercent());
+        snap.put("drugSchedule", m.getDrugSchedule().name());
+        snap.put("reorderLevelBaseUnits", m.getReorderLevelBaseUnits());
+        snap.put("defaultCourseDays", m.getDefaultCourseDays());
+        snap.put("active", m.isActive());
+        return snap;
     }
 
     private void applyRequest(

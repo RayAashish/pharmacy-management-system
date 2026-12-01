@@ -89,7 +89,7 @@ class MobilePrinterAdapter implements PrinterAdapter {
         const receiptEl = document.getElementById('pharmaflow-printable-receipt');
         const printed = await invokeNativeCommand<boolean>(this.printCommand, {
           paperSize: options.paperSize,
-          documentTitle: options.documentTitle ?? 'PharmaFlow-Receipt',
+          documentTitle: options.documentTitle ?? 'NepalPharma-Receipt',
           htmlContent: receiptEl?.outerHTML ?? '',
         });
         if (printed === true) return;

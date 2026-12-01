@@ -4,7 +4,7 @@ export function round2(val: number): number {
   return Math.round((val + Number.EPSILON) * 100) / 100;
 }
 
-export function formatMoney(amount: number, currencySymbol = '$'): string {
+export function formatMoney(amount: number, currencySymbol = 'Rs'): string {
   return `${currencySymbol}${amount.toFixed(2)}`;
 }
 

@@ -51,7 +51,7 @@ export const PlatformLoginView: React.FC<PlatformLoginViewProps> = ({ onLoggedIn
       if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        setError('Unable to reach central PharmaFlow Control API. Check Endpoint URL.');
+        setError('Unable to reach central NepalPharma Control API. Check Endpoint URL.');
       }
     } finally {
       setLoading(false);
@@ -94,7 +94,7 @@ export const PlatformLoginView: React.FC<PlatformLoginViewProps> = ({ onLoggedIn
       <div className="max-w-5xl w-full mx-auto flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-emerald-400 font-medium">
           <ShieldCheck className="w-4 h-4" />
-          <span>PharmaFlow Enterprise SaaS Control Plane</span>
+          <span>NepalPharma Enterprise SaaS Control Plane</span>
         </div>
         <PlatformEndpointPopover
           variant="dark"
@@ -109,13 +109,13 @@ export const PlatformLoginView: React.FC<PlatformLoginViewProps> = ({ onLoggedIn
       <div className="my-auto py-6 flex justify-center">
         <div className="w-full max-w-[440px] rounded-xl border border-slate-800 bg-[#0F172A] shadow-2xl p-6 sm:p-7 space-y-5">
           <div className="flex flex-col items-center text-center">
-            <StoreLogo logoUrl="/logo.svg" storeName="PharmaFlow Control" size={64} className="mb-3" />
+            <StoreLogo logoUrl="/logo.svg" storeName="NepalPharma Control" size={64} className="mb-3" />
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold uppercase tracking-wider mb-2">
               <Lock className="w-3 h-3" />
               <span>Founder Hardware-Grade 2FA Access</span>
             </div>
             <h1 className="text-xl font-bold text-white tracking-tight">
-              PharmaFlow Control
+              NepalPharma Control
             </h1>
             <p className="text-xs text-slate-400 mt-1">
               {challenge

@@ -89,6 +89,12 @@ public class SalesBill {
     @Column(name = "change_amount", nullable = false, precision = 12, scale = 2)
     private BigDecimal changeAmount = BigDecimal.ZERO;
 
+    @Column(name = "change_given_currency", nullable = false, length = 8)
+    private String changeGivenCurrency = "NPR";
+
+    @Column(name = "change_given_amount", nullable = false, precision = 14, scale = 2)
+    private BigDecimal changeGivenAmount = BigDecimal.ZERO;
+
     @Column(name = "hold_label", length = 120)
     private @Nullable String holdLabel;
 
@@ -181,6 +187,10 @@ public class SalesBill {
     public void setPaidAmount(BigDecimal paidAmount) { this.paidAmount = paidAmount; }
     public BigDecimal getChangeAmount() { return changeAmount; }
     public void setChangeAmount(BigDecimal changeAmount) { this.changeAmount = changeAmount; }
+    public String getChangeGivenCurrency() { return changeGivenCurrency; }
+    public void setChangeGivenCurrency(String changeGivenCurrency) { this.changeGivenCurrency = changeGivenCurrency; }
+    public BigDecimal getChangeGivenAmount() { return changeGivenAmount; }
+    public void setChangeGivenAmount(BigDecimal changeGivenAmount) { this.changeGivenAmount = changeGivenAmount; }
     public @Nullable String getHoldLabel() { return holdLabel; }
     public void setHoldLabel(@Nullable String holdLabel) { this.holdLabel = holdLabel; }
     public String getNotes() { return notes; }

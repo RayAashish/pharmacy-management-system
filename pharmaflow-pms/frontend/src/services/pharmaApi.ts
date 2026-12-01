@@ -6,6 +6,7 @@ import {
   ActiveShiftStatusDto,
   AdjustmentType,
   AuditActionType,
+  AuditEntityType,
   AuditLogDto,
   BackupHistoryDto,
   BackupOverviewDto,
@@ -18,6 +19,7 @@ import {
   CustomerDto,
   CustomerInvoicePageDto,
   CustomerLedgerDto,
+  CustomerPaymentSplitItem,
   CustomerRevisionDto,
   DosageForm,
   DrugSchedule,
@@ -26,6 +28,7 @@ import {
   InsightsOverviewDto,
   InventoryItemSummaryDto,
   LastCustomerRxDto,
+  LiveFxRateResponse,
   LoginResponse,
   MedicineItemDto,
   PaperSize,
@@ -34,6 +37,7 @@ import {
   PosSearchItemDto,
   PublicStoreProfileDto,
   PurchaseInvoiceDto,
+  PurchasePaymentSplitInput,
   QuarantineStockLogDto,
   RefillAlertDto,
   RefillChannelDto,
@@ -42,11 +46,13 @@ import {
   RegisterPharmacyRequest,
   RestoreResultDto,
   ReturnReason,
+  RevisionPageDto,
   SalesBillDto,
   SalesReturnDto,
   SaltComponentDto,
   SellUnitMode,
   StockAdjustmentDto,
+  StockBatchDto,
   StockDisposition,
   StockFilter,
   StoreSettingsDto,
@@ -57,6 +63,10 @@ import {
   TerminalDto,
   TerminalType,
   UnitType,
+  UpdateBatchRequest,
+  UpdateExchangeRateRequest,
+  UpdatePurchaseMetadataRequest,
+  UpdateSupplierRequest,
   UpsertMedicineRequest,
   UserAccountDto,
   UserRole,
@@ -86,8 +96,8 @@ function readCachedStoreSettings(): StoreSettingsDto {
     platformRuntime.storage.getJson<StoreSettingsDto>(STORAGE_KEYS.STORE_SETTINGS) ?? {
       tenantId: 'offline',
       tenantSlug: 'offline',
-      storeName: 'PharmaFlow',
-      legalName: 'PharmaFlow Pharmacy',
+      storeName: 'NepalPharma',
+      legalName: 'NepalPharma Pharmacy',
       tagline: '',
       logoUrl: '/logo.svg',
       licenseNumber: '',
@@ -101,6 +111,13 @@ function readCachedStoreSettings(): StoreSettingsDto {
       fiscalYearCode: 'OFFLINE',
       currencySymbol: 'Rs',
       updatedAt: new Date().toISOString(),
+      baseCurrency: 'NPR',
+      secondaryCurrencyEnabled: true,
+      secondaryCurrencyCode: 'INR',
+      fxRateMode: 'PEGGED_OFFICIAL',
+      officialPeggedRate: 1.6,
+      customFxRate: 1.6,
+      allowCashierFxOverride: true,
     }
   );
 }
@@ -311,6 +328,9 @@ export const pharmaApi = {
     reason: string;
   }) => apiClient.post<StockAdjustmentDto>('/api/v1/inventory/adjustments', payload),
 
+  updateBatch: (batchId: number, payload: UpdateBatchRequest) =>
+    apiClient.put<StockBatchDto>(`/api/v1/inventory/batches/${batchId}`, payload),
+
   listAdjustments: () => apiClient.get<StockAdjustmentDto[]>('/api/v1/inventory/adjustments'),
 
   listSuppliers: () => apiClient.get<SupplierDto[]>('/api/v1/suppliers'),
@@ -324,6 +344,8 @@ export const pharmaApi = {
     gstVatNumber?: string;
     bankOrUpiDetails?: string;
   }) => apiClient.post<SupplierDto>('/api/v1/suppliers', payload),
+  updateSupplier: (supplierId: number, payload: UpdateSupplierRequest) =>
+    apiClient.put<SupplierDto>(`/api/v1/suppliers/${supplierId}`, payload),
   getSupplierLedger: (
     supplierId: number,
     purchasesPage = 0,
@@ -337,15 +359,18 @@ export const pharmaApi = {
   recordSupplierPayment: (
     supplierId: number,
     payload: {
-      amount: number;
-      paymentMode: 'CASH' | 'BANK_TRANSFER' | 'CHEQUE' | 'UPI_ONLINE';
+      amount?: number;
+      paymentMode?: 'CASH' | 'BANK_TRANSFER' | 'CHEQUE' | 'UPI_ONLINE' | 'FONEPAY_QR' | 'CARD' | string;
       referenceNumber?: string | null;
       notes?: string | null;
       targetPurchaseId?: number | null;
+      paymentSplits?: PurchasePaymentSplitInput[];
     }
   ) => apiClient.post<RecordSupplierPaymentResponse>(`/api/v1/suppliers/${supplierId}/payments`, payload),
 
   listPurchases: () => apiClient.get<PurchaseInvoiceDto[]>('/api/v1/purchases'),
+  updatePurchaseMetadata: (purchaseId: number, payload: UpdatePurchaseMetadataRequest) =>
+    apiClient.put<PurchaseInvoiceDto>(`/api/v1/purchases/${purchaseId}`, payload),
   recordPurchase: (payload: {
     supplierId: number;
     invoiceNumber: string;
@@ -356,6 +381,7 @@ export const pharmaApi = {
     creditDays?: number;
     dueDate?: string;
     paymentReference?: string;
+    paymentSplits?: PurchasePaymentSplitInput[];
     items: Array<{
       itemId: number;
       batchNumber: string;
@@ -400,6 +426,7 @@ export const pharmaApi = {
     creditDays?: number;
     dueDate?: string;
     paymentReference?: string;
+    paymentSplits?: PurchasePaymentSplitInput[];
     items: Array<{
       existingMedicineId?: number | null;
       createNewCatalogItem: boolean;
@@ -430,6 +457,7 @@ export const pharmaApi = {
     billDiscountPercent: number;
     notes: string;
     controlledPatientDetails: ControlledPatientDetails | null;
+    changeCurrency?: 'NPR' | 'INR' | string;
     items: Array<{
       itemId: number;
       requestedBatchId: number | null;
@@ -442,6 +470,9 @@ export const pharmaApi = {
       paymentMode: PaymentMode;
       amount: number;
       referenceNo: string;
+      tenderCurrency?: 'NPR' | 'INR' | string;
+      tenderAmount?: number;
+      exchangeRateApplied?: number;
     }>;
   }) =>
     executeWithOfflineOutbox<SalesBillDto>({
@@ -455,6 +486,7 @@ export const pharmaApi = {
           .filter((p) => p.paymentMode !== 'CREDIT_ACCOUNT')
           .reduce((acc, p) => acc + p.amount, 0);
         const total = payload.payments.reduce((acc, p) => acc + p.amount, 0);
+        const changeNpr = Math.max(0, paidTotal - total);
         return {
           offlineQueued: true,
           id: -Date.now(),
@@ -475,7 +507,9 @@ export const pharmaApi = {
           taxAmount: 0,
           grandTotal: total,
           paidAmount: paidTotal,
-          changeAmount: Math.max(0, paidTotal - total),
+          changeAmount: changeNpr,
+          changeGivenCurrency: payload.changeCurrency ?? 'NPR',
+          changeGivenAmount: changeNpr,
           holdLabel: null,
           notes: payload.notes ? `${payload.notes} [Offline Queued]` : '[Offline Queued]',
           controlledPatientDetails: payload.controlledPatientDetails,
@@ -490,6 +524,9 @@ export const pharmaApi = {
             paymentMode: p.paymentMode,
             amount: p.amount,
             referenceNo: p.referenceNo,
+            tenderCurrency: p.tenderCurrency ?? 'NPR',
+            tenderAmount: p.tenderAmount ?? p.amount,
+            exchangeRateApplied: p.exchangeRateApplied ?? 1,
           })),
           storeSettings: readCachedStoreSettings(),
         };
@@ -602,7 +639,18 @@ export const pharmaApi = {
     return apiClient.get<AuditLogDto[]>(`/api/v1/compliance/audit-logs${qs ? `?${qs}` : ''}`);
   },
 
-  // Settings, Users, Terminals, Backups
+  getEntityRevisions: (entityType: AuditEntityType | string, entityId: string | number, page = 0, size = 25) =>
+    apiClient.get<RevisionPageDto>(
+      `/api/v1/revisions/${encodeURIComponent(entityType)}/${encodeURIComponent(String(entityId))}?page=${page}&size=${size}`
+    ),
+  getRecentRevisions: (page = 0, size = 30) =>
+    apiClient.get<RevisionPageDto>(`/api/v1/revisions/recent?page=${page}&size=${size}`),
+
+  // Settings, FX, Users, Terminals, Backups
+  getLiveFxRate: (from = 'INR', to = 'NPR') =>
+    apiClient.get<LiveFxRateResponse>(`/api/v1/fx/live-rate?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+  updateFxSettings: (payload: UpdateExchangeRateRequest) =>
+    apiClient.put<StoreSettingsDto>('/api/v1/fx/settings', payload),
   getSettings: () => apiClient.get<StoreSettingsDto>('/api/v1/settings'),
   updateSettings: (payload: {
     storeName: string;
@@ -621,6 +669,13 @@ export const pharmaApi = {
     currencySymbol: string;
     autoRefillRemindersEnabled?: boolean;
     currentPassword: string;
+    baseCurrency?: string;
+    secondaryCurrencyEnabled?: boolean;
+    secondaryCurrencyCode?: string;
+    fxRateMode?: string;
+    officialPeggedRate?: number;
+    customFxRate?: number;
+    allowCashierFxOverride?: boolean;
   }) => apiClient.put<StoreSettingsDto>('/api/v1/tenant/settings', payload),
 
   uploadLogo: (file: File) => {
@@ -814,34 +869,43 @@ export const pharmaApi = {
   recordCustomerRepayment: (
     id: number,
     payload: {
-      amount: number;
-      paymentMode: 'CASH' | 'QR_DIGITAL' | 'CARD';
+      amount?: number;
+      paymentMode?: string;
       referenceNo?: string;
       notes?: string;
+      paymentSplits?: CustomerPaymentSplitItem[];
     }
   ) =>
     executeWithOfflineOutbox<CustomerCreditPaymentDto>({
       operationType: 'RECORD_REPAYMENT',
       targetId: id,
-      summary: `Khata repayment (${payload.amount})`,
+      summary: `Khata repayment (${payload.paymentSplits?.reduce((s, x) => s + x.amount, 0) ?? payload.amount ?? 0})`,
       payload,
       executeOnline: () => apiClient.post<CustomerCreditPaymentDto>(`/api/v1/customers/${id}/repayments`, payload),
-      buildOfflineResult: () => ({
-        offlineQueued: true,
-        id: -Date.now(),
-        customerId: id,
-        customerName: 'Offline Queued',
-        amount: payload.amount,
-        paymentMode: payload.paymentMode,
-        referenceNo: payload.referenceNo ?? '',
-        notes: payload.notes ?? '',
-        receivedBy: readCachedUsername(),
-        terminalId: null,
-        terminalCode: readCachedTerminalCode(),
-        terminalDisplayName: readCachedTerminalCode(),
-        createdAt: new Date().toISOString(),
-        transactionType: 'REPAYMENT',
-      }),
+      buildOfflineResult: () => {
+        const total = payload.paymentSplits?.length
+          ? payload.paymentSplits.reduce((s, x) => s + x.amount, 0)
+          : (payload.amount ?? 0);
+        const primaryMode = payload.paymentSplits?.length
+          ? (payload.paymentSplits.length > 1 ? 'MIXED_SPLIT' : payload.paymentSplits[0].paymentMode)
+          : (payload.paymentMode ?? 'CASH');
+        return {
+          offlineQueued: true,
+          id: -Date.now(),
+          customerId: id,
+          customerName: 'Offline Queued',
+          amount: total,
+          paymentMode: primaryMode,
+          referenceNo: payload.referenceNo ?? payload.paymentSplits?.find((x) => x.referenceNo)?.referenceNo ?? '',
+          notes: payload.notes ?? '',
+          receivedBy: readCachedUsername(),
+          terminalId: null,
+          terminalCode: readCachedTerminalCode(),
+          terminalDisplayName: readCachedTerminalCode(),
+          createdAt: new Date().toISOString(),
+          transactionType: 'REPAYMENT',
+        };
+      },
     }),
   getCustomerLedger: (id: number) => apiClient.get<CustomerLedgerDto>(`/api/v1/customers/${id}/ledger`),
   getLastCustomerRx: (id: number) => apiClient.get<LastCustomerRxDto>(`/api/v1/customers/${id}/last-rx`),
@@ -850,10 +914,10 @@ export const pharmaApi = {
   getActiveShiftStatus: () => apiClient.get<ActiveShiftStatusDto>('/api/v1/shifts/active'),
   listShifts: () => apiClient.get<CounterShiftDto[]>('/api/v1/shifts'),
   getShift: (id: number) => apiClient.get<CounterShiftDto>(`/api/v1/shifts/${id}`),
-  openShift: (openingCashFloat: number, notes?: string) =>
-    apiClient.post<CounterShiftDto>('/api/v1/shifts/open', { openingCashFloat, notes }),
-  closeShift: (id: number, countedCash: number, notes?: string) =>
-    apiClient.post<CounterShiftDto>(`/api/v1/shifts/${id}/close`, { countedCash, notes }),
+  openShift: (openingCashFloat: number, notes?: string, openingInrFloat?: number) =>
+    apiClient.post<CounterShiftDto>('/api/v1/shifts/open', { openingCashFloat, notes, openingInrFloat: openingInrFloat ?? 0 }),
+  closeShift: (id: number, countedCash: number, notes?: string, countedInrCash?: number) =>
+    apiClient.post<CounterShiftDto>(`/api/v1/shifts/${id}/close`, { countedCash, notes, countedInrCash: countedInrCash ?? 0 }),
 
   listUsers: () => apiClient.get<UserAccountDto[]>('/api/v1/users'),
   createUser: (payload: {

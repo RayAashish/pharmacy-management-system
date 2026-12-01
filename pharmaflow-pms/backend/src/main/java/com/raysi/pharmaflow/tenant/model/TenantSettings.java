@@ -7,6 +7,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -59,10 +60,31 @@ public class TenantSettings {
     private String fiscalYearCode = "2026-27";
 
     @Column(name = "currency_symbol", nullable = false, length = 12)
-    private String currencySymbol = "$";
+    private String currencySymbol = "Rs";
 
     @Column(name = "auto_refill_reminders_enabled", nullable = false)
     private boolean autoRefillRemindersEnabled = false;
+
+    @Column(name = "base_currency", nullable = false, length = 8)
+    private String baseCurrency = "NPR";
+
+    @Column(name = "secondary_currency_enabled", nullable = false)
+    private boolean secondaryCurrencyEnabled = true;
+
+    @Column(name = "secondary_currency_code", nullable = false, length = 8)
+    private String secondaryCurrencyCode = "INR";
+
+    @Column(name = "fx_rate_mode", nullable = false, length = 24)
+    private String fxRateMode = "PEGGED_OFFICIAL";
+
+    @Column(name = "official_pegged_rate", nullable = false, precision = 10, scale = 4)
+    private BigDecimal officialPeggedRate = new BigDecimal("1.6000");
+
+    @Column(name = "custom_fx_rate", nullable = false, precision = 10, scale = 4)
+    private BigDecimal customFxRate = new BigDecimal("1.6000");
+
+    @Column(name = "allow_cashier_fx_override", nullable = false)
+    private boolean allowCashierFxOverride = true;
 
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
@@ -101,6 +123,20 @@ public class TenantSettings {
     public void setCurrencySymbol(String currencySymbol) { this.currencySymbol = currencySymbol; }
     public boolean isAutoRefillRemindersEnabled() { return autoRefillRemindersEnabled; }
     public void setAutoRefillRemindersEnabled(boolean autoRefillRemindersEnabled) { this.autoRefillRemindersEnabled = autoRefillRemindersEnabled; }
+    public String getBaseCurrency() { return baseCurrency; }
+    public void setBaseCurrency(String baseCurrency) { this.baseCurrency = baseCurrency; }
+    public boolean isSecondaryCurrencyEnabled() { return secondaryCurrencyEnabled; }
+    public void setSecondaryCurrencyEnabled(boolean secondaryCurrencyEnabled) { this.secondaryCurrencyEnabled = secondaryCurrencyEnabled; }
+    public String getSecondaryCurrencyCode() { return secondaryCurrencyCode; }
+    public void setSecondaryCurrencyCode(String secondaryCurrencyCode) { this.secondaryCurrencyCode = secondaryCurrencyCode; }
+    public String getFxRateMode() { return fxRateMode; }
+    public void setFxRateMode(String fxRateMode) { this.fxRateMode = fxRateMode; }
+    public BigDecimal getOfficialPeggedRate() { return officialPeggedRate; }
+    public void setOfficialPeggedRate(BigDecimal officialPeggedRate) { this.officialPeggedRate = officialPeggedRate; }
+    public BigDecimal getCustomFxRate() { return customFxRate; }
+    public void setCustomFxRate(BigDecimal customFxRate) { this.customFxRate = customFxRate; }
+    public boolean isAllowCashierFxOverride() { return allowCashierFxOverride; }
+    public void setAllowCashierFxOverride(boolean allowCashierFxOverride) { this.allowCashierFxOverride = allowCashierFxOverride; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
 }

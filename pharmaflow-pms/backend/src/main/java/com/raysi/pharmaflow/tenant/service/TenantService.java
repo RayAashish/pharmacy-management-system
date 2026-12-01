@@ -20,6 +20,8 @@ public interface TenantService {
 
     TenantDtos.StoreSettingsDto updateStoreSettings(TenantDtos.UpdateStoreSettingsRequest request);
 
+    TenantDtos.StoreSettingsDto updateExchangeRateSettings(TenantDtos.UpdateExchangeRateRequest request);
+
     List<TenantDtos.TerminalDto> listTerminals(boolean activeOnly);
 
     TenantDtos.TerminalDto createTerminal(TenantDtos.CreateTerminalRequest request);

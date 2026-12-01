@@ -115,7 +115,7 @@ export const DistributorWhatsappModal: React.FC<DistributorWhatsappModalProps> =
     const today = new Date().toISOString().slice(0, 10);
     const header = [
       `*PURCHASE ORDER REQUEST*`,
-      `Pharmacy: ${pharmacyName || 'PharmaFlow Pharmacy'}`,
+      `Pharmacy: ${pharmacyName || 'NepalPharma Pharmacy'}`,
       `Distributor: ${distributorName.trim() || 'Wholesale Partner'}`,
       `Date: ${today}`,
       ``,

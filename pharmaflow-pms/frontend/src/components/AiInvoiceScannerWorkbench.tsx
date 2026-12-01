@@ -29,11 +29,12 @@ import {
   SupplierDto,
   UnitType,
 } from '../types';
+import { addDaysIso } from './PurchasePaymentTermsBar';
 import {
-  PurchasePaymentTermsBar,
-  addDaysIso,
-  type PurchasePaymentTermsState,
-} from './PurchasePaymentTermsBar';
+  PurchaseSplitPaymentPanel,
+  serializeSplitRows,
+  type SplitPaymentDraftRow,
+} from './PurchaseSplitPaymentPanel';
 import { formatMoney, round2 } from '../utils/formatters';
 
 interface EditableScannedRow {
@@ -79,7 +80,7 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
   onCommitted,
   onFeedback,
 }) => {
-  const currency = storeSettings.currencySymbol || '$';
+  const currency = storeSettings.currencySymbol || 'Rs';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [scannerStatus, setScannerStatus] = useState<ScannerStatusDto | null>(null);
@@ -99,16 +100,8 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<EditableScannedRow[]>([]);
   const [latestRates, setLatestRates] = useState<Record<string, number>>({});
-  const [paymentTerms, setPaymentTerms] = useState<PurchasePaymentTermsState>(() => {
-    const today = new Date().toISOString().slice(0, 10);
-    return {
-      paymentMode: 'CREDIT',
-      amountPaid: '0.00',
-      creditDays: 30,
-      dueDate: addDaysIso(today, 30),
-      paymentReference: '',
-    };
-  });
+  const [creditDays, setCreditDays] = useState(30);
+  const [paymentSplits, setPaymentSplits] = useState<SplitPaymentDraftRow[]>([]);
 
   useEffect(() => {
     void pharmaApi.getScannerStatus().then(setScannerStatus).catch(() => null);
@@ -117,13 +110,8 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
 
   useEffect(() => {
     const matchedSup = suppliers.find((s) => s.id === Number(supplierId));
-    const creditDays = matchedSup?.defaultCreditDays ?? 30;
-    setPaymentTerms((prev) => ({
-      ...prev,
-      creditDays,
-      dueDate: addDaysIso(invoiceDate, creditDays),
-    }));
-  }, [supplierId, invoiceDate, suppliers]);
+    setCreditDays(matchedSup?.defaultCreditDays ?? 30);
+  }, [supplierId, suppliers]);
 
   useEffect(() => {
     return () => {
@@ -273,9 +261,17 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
       return;
     }
 
+    const serializedSplits = serializeSplitRows(paymentSplits);
+    const totalPaidNow = serializedSplits.reduce((sum, s) => sum + s.amount, 0);
+    if (computedSummary.total > 0 && totalPaidNow > computedSummary.total + 0.01) {
+      onFeedback({ kind: 'error', text: 'Total upfront payment splits cannot exceed computed invoice total.' });
+      return;
+    }
+
     setCommitting(true);
     onFeedback(null);
     try {
+      const calculatedDueDate = addDaysIso(invoiceDate, creditDays);
       const saved = await pharmaApi.commitScannedPurchase({
         scanId: scanResult?.scanId ?? null,
         supplierId: supplierId !== '' ? Number(supplierId) : null,
@@ -283,11 +279,17 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
         invoiceNumber: invoiceNumber.trim(),
         invoiceDate,
         notes: notes.trim() || null,
-        paymentMode: paymentTerms.paymentMode,
-        amountPaid: Number.parseFloat(paymentTerms.amountPaid) || 0,
-        creditDays: paymentTerms.creditDays,
-        dueDate: paymentTerms.dueDate,
-        paymentReference: paymentTerms.paymentReference.trim() || undefined,
+        paymentMode:
+          serializedSplits.length === 0
+            ? 'CREDIT'
+            : serializedSplits.length === 1
+              ? serializedSplits[0].paymentMode
+              : 'MIXED_SPLIT',
+        amountPaid: round2(totalPaidNow),
+        creditDays,
+        dueDate: calculatedDueDate,
+        paymentReference: serializedSplits.find((s) => s.referenceNumber)?.referenceNumber ?? undefined,
+        paymentSplits: serializedSplits,
         items: rows.map((r) => ({
           existingMedicineId: r.createNewCatalogItem || r.existingMedicineId === '' ? null : Number(r.existingMedicineId),
           createNewCatalogItem: r.createNewCatalogItem || r.existingMedicineId === '',
@@ -311,6 +313,7 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
       setScanResult(null);
       setRows([]);
       setSelectedFile(null);
+      setPaymentSplits([]);
     } catch (err) {
       onFeedback({
         kind: 'error',
@@ -776,12 +779,16 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
               )}
             </div>
 
-            <PurchasePaymentTermsBar
-              value={paymentTerms}
-              onChange={setPaymentTerms}
-              invoiceDate={invoiceDate}
-              grandTotal={computedSummary.total}
+            <PurchaseSplitPaymentPanel
+              title="Upfront Payment Splits & Wholesale Credit Terms"
+              totalAmount={computedSummary.total}
               currency={currency}
+              splits={paymentSplits}
+              onSplitsChange={setPaymentSplits}
+              allowCreditPresets
+              creditDays={creditDays}
+              onCreditDaysChange={setCreditDays}
+              invoiceDate={invoiceDate}
             />
 
             <div className="px-3.5 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">

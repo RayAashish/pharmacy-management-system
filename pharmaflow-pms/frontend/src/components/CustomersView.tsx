@@ -45,6 +45,13 @@ import {
 import { openExternalUrl } from '../utils/openExternalUrl';
 import { formatDualDate } from '../utils/dateCalendar';
 import { formatMoney, round2 } from '../utils/formatters';
+import {
+  KHATA_SPLIT_MODES,
+  PurchaseSplitPaymentPanel,
+  createEmptySplitRow,
+  serializeSplitRows,
+  type SplitPaymentDraftRow,
+} from './PurchaseSplitPaymentPanel';
 
 const DEFAULT_KYC_FORM: CustomerKycFormState = {
   name: '',
@@ -101,7 +108,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   storeSettings,
   onTriggerPosRefill,
 }) => {
-  const currency = storeSettings.currencySymbol || '$';
+  const currency = storeSettings.currencySymbol || 'Rs';
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<'balance' | 'name' | 'creditLimit' | 'availableCredit' | 'createdAt' | 'lastActivity'>('balance');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
@@ -144,9 +151,9 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [allInvoicesQuery, setAllInvoicesQuery] = useState('');
   const [loadingAllInvoices, setLoadingAllInvoices] = useState(false);
 
-  const [repayAmount, setRepayAmount] = useState('');
-  const [repayMode, setRepayMode] = useState<'CASH' | 'QR_DIGITAL' | 'CARD'>('CASH');
-  const [repayRef, setRepayRef] = useState('');
+  const [repaySplits, setRepaySplits] = useState<SplitPaymentDraftRow[]>(() => [
+    createEmptySplitRow('CASH', ''),
+  ]);
   const [repayNotes, setRepayNotes] = useState('');
 
   const [previewBill, setPreviewBill] = useState<SalesBillDto | null>(null);
@@ -507,20 +514,34 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const handleRepay = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ledger) return;
-    const amt = Number.parseFloat(repayAmount);
-    if (!amt || amt <= 0) {
-      setFeedback({ kind: 'error', text: 'Enter a valid positive repayment amount.' });
+    const serialized = serializeSplitRows(repaySplits);
+    if (serialized.length === 0) {
+      setFeedback({ kind: 'error', text: 'Enter at least one positive repayment split amount.' });
+      return;
+    }
+    const amt = round2(serialized.reduce((sum, s) => sum + s.amount, 0));
+    if (ledger.customer.creditBalance > 0 && amt > ledger.customer.creditBalance + 0.01) {
+      setFeedback({
+        kind: 'error',
+        text: `Repayment splits (${formatMoney(amt, currency)}) exceed customer Khata due (${formatMoney(ledger.customer.creditBalance, currency)}).`,
+      });
       return;
     }
     try {
       const payment = await pharmaApi.recordCustomerRepayment(ledger.customer.id, {
         amount: amt,
-        paymentMode: repayMode,
-        referenceNo: repayRef.trim(),
+        paymentMode: serialized.length === 1 ? serialized[0].paymentMode : 'MIXED_SPLIT',
+        referenceNo: serialized.find((s) => s.referenceNumber)?.referenceNumber ?? '',
         notes: repayNotes.trim(),
+        paymentSplits: serialized.map((s) => ({
+          paymentMode: s.paymentMode,
+          amount: s.amount,
+          referenceNo: s.referenceNumber ?? null,
+          chequeDate: s.chequeDate ?? null,
+          notes: s.notes ?? null,
+        })),
       });
-      setRepayAmount('');
-      setRepayRef('');
+      setRepaySplits([createEmptySplitRow('CASH', '')]);
       setRepayNotes('');
       if (payment.offlineQueued) {
         setLedger((prev) =>
@@ -543,7 +564,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       }
       setFeedback({
         kind: 'success',
-        text: `Recorded ${formatMoney(amt, currency)} repayment for ${ledger.customer.name}.`,
+        text: `Recorded ${serialized.length}-part repayment (${formatMoney(amt, currency)}) for ${ledger.customer.name}.`,
       });
       await Promise.all([loadCustomers(), loadLedger(ledger.customer.id)]);
     } catch (err) {
@@ -1149,65 +1170,59 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   );
                 })()}
 
-                {/* Record Credit Repayment */}
+                {/* Record Multi-Split Credit Repayment */}
                 <form
                   onSubmit={handleRepay}
-                  className="pt-3 border-t border-[#E2E8F0] grid grid-cols-1 sm:grid-cols-12 gap-2 items-end"
+                  className="pt-3 border-t border-[#E2E8F0] space-y-2.5"
                 >
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] font-medium text-[#334155] mb-1">
-                      Receive Repayment ({currency})
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.01"
-                      required
-                      value={repayAmount}
-                      onChange={(e) => setRepayAmount(e.target.value)}
-                      placeholder="0.00"
-                      className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                    />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#334155]">
+                      Receive Khata Repayment (Multi-Split Supported)
+                    </span>
+                    {ledger.customer.creditBalance > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRepaySplits([
+                            createEmptySplitRow(
+                              repaySplits[0]?.paymentMode || 'CASH',
+                              ledger.customer.creditBalance.toFixed(2)
+                            ),
+                          ])
+                        }
+                        className="text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                      >
+                        Fill Full Due ({formatMoney(ledger.customer.creditBalance, currency)})
+                      </button>
+                    )}
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-medium text-[#334155] mb-1">Mode</label>
-                    <select
-                      value={repayMode}
-                      onChange={(e) => setRepayMode(e.target.value as 'CASH' | 'QR_DIGITAL' | 'CARD')}
-                      className="w-full px-2 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                    >
-                      <option value="CASH">Cash</option>
-                      <option value="QR_DIGITAL">QR</option>
-                      <option value="CARD">Card</option>
-                    </select>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-medium text-[#334155] mb-1">Ref #</label>
-                    <input
-                      type="text"
-                      value={repayRef}
-                      onChange={(e) => setRepayRef(e.target.value)}
-                      placeholder="Optional"
-                      className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] font-medium text-[#334155] mb-1">Note</label>
+
+                  <PurchaseSplitPaymentPanel
+                    title="Repayment Splits"
+                    totalAmount={Math.max(0, ledger.customer.creditBalance)}
+                    currency={currency}
+                    splits={repaySplits}
+                    onSplitsChange={setRepaySplits}
+                    allowCreditPresets={false}
+                    modeOptions={KHATA_SPLIT_MODES}
+                    remainingLabel="Remaining Due"
+                    maxAmountLabel="Khata Due"
+                  />
+
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
                     <input
                       type="text"
                       value={repayNotes}
                       onChange={(e) => setRepayNotes(e.target.value)}
-                      placeholder="Partial / Full settlement"
-                      className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
+                      placeholder="Settlement note (e.g. Half cash + cheque/QR)"
+                      className="flex-1 px-2.5 py-1.5 border border-[#CBD5E1] rounded text-xs"
                     />
-                  </div>
-                  <div className="sm:col-span-2">
                     <button
                       type="submit"
-                      className="w-full py-1.5 px-3 rounded bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                      className="py-1.5 px-4 rounded bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
                     >
                       <CreditCard className="w-3.5 h-3.5" />
-                      <span>Settle</span>
+                      <span>Settle Khata</span>
                     </button>
                   </div>
                 </form>
@@ -1311,6 +1326,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                             <div className="font-mono-num text-[10px] text-[#64748B]">
                               {formatDualDate(rp.createdAt, storeSettings.calendarMode).primary} ·{' '}
                               {rp.terminalDisplayName}
+                              {rp.referenceNo ? ` · Ref ${rp.referenceNo}` : ''}
+                              {rp.chequeDate ? ` · Chq ${rp.chequeDate}` : ''}
                             </div>
                           </div>
                           <span

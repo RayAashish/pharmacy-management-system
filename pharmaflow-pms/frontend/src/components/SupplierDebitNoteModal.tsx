@@ -17,7 +17,7 @@ export const SupplierDebitNoteModal: React.FC<SupplierDebitNoteModalProps> = ({
 }) => {
   const settings = supplierReturn.storeSettings;
   const [paperSize, setPaperSize] = useState<PaperSize>('A4');
-  const currency = settings.currencySymbol || '$';
+  const currency = settings.currencySymbol || 'Rs';
   const dt = formatDualDate(supplierReturn.createdAt, settings.calendarMode);
   const isA4 = paperSize === 'A4';
   const containerWidth = paperSize === '80MM' ? 'w-[340px]' : 'w-full max-w-[740px]';
@@ -162,6 +162,10 @@ export const SupplierDebitNoteModal: React.FC<SupplierDebitNoteModalProps> = ({
                   <span>{formatMoney(supplierReturn.totalAmount, currency)}</span>
                 </div>
               </div>
+            </div>
+
+            <div className="mt-4 pt-2 border-t border-dashed border-[#94A3B8] text-center text-[10px] text-[#64748B] font-medium">
+              Powered by NepalPharma
             </div>
           </div>
         </div>

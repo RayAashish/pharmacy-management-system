@@ -118,7 +118,7 @@ export const AdminApp: React.FC = () => {
       <div className="min-h-screen bg-[#020617] text-slate-100 flex items-center justify-center p-4">
         <div className="bg-[#0F172A] border border-slate-800 rounded-xl p-6 max-w-sm w-full text-center space-y-3">
           <Loader2 className="w-6 h-6 animate-spin text-emerald-400 mx-auto" />
-          <div className="text-sm font-semibold">Connecting to PharmaFlow Control Plane...</div>
+          <div className="text-sm font-semibold">Connecting to NepalPharma Control Plane...</div>
           <button
             type="button"
             onClick={handleLogout}
@@ -138,10 +138,10 @@ export const AdminApp: React.FC = () => {
       <header className="sticky top-0 z-30 bg-[#0F172A] text-white border-b border-slate-800">
         <div className="max-w-[1920px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <StoreLogo logoUrl="/logo.svg" storeName="PharmaFlow Control" size={28} />
+            <StoreLogo logoUrl="/logo.svg" storeName="NepalPharma Control" size={28} />
             <div className="min-w-0">
               <div className="text-sm font-bold tracking-tight text-white truncate">
-                PharmaFlow Control
+                NepalPharma Control
               </div>
               <div className="text-[10px] text-emerald-300 flex items-center gap-1.5">
                 <span

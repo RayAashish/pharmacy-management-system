@@ -92,7 +92,7 @@ export const PlatformEndpointPopover: React.FC<PlatformEndpointPopoverProps> = (
           setOpen((v) => !v);
         }}
         className={buttonClasses}
-        title="Configure central PharmaFlow Control API endpoint"
+        title="Configure central NepalPharma Control API endpoint"
       >
         <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
         <span className="truncate max-w-[180px] sm:max-w-[230px]">{displayLabel}</span>
@@ -115,7 +115,7 @@ export const PlatformEndpointPopover: React.FC<PlatformEndpointPopoverProps> = (
           </div>
 
           <p className="text-[11px] text-slate-400">
-            Point PharmaFlow Control to a local Spring Boot server or live cloud HTTPS endpoint.
+            Point NepalPharma Control to a local Spring Boot server or live cloud HTTPS endpoint.
           </p>
 
           <div className="flex flex-wrap gap-1.5">

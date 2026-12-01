@@ -4,11 +4,13 @@ import com.raysi.pharmaflow.catalog.dto.CatalogDtos;
 import com.raysi.pharmaflow.catalog.model.DosageForm;
 import com.raysi.pharmaflow.catalog.service.CatalogService;
 import com.raysi.pharmaflow.common.event.AuditLogEvent;
+import com.raysi.pharmaflow.common.event.TenantDataChangedEvent;
 import com.raysi.pharmaflow.common.exception.BusinessRuleException;
 import com.raysi.pharmaflow.common.exception.ConcurrencyConflictException;
 import com.raysi.pharmaflow.common.exception.InsufficientStockException;
 import com.raysi.pharmaflow.common.exception.NotFoundException;
 import com.raysi.pharmaflow.common.security.SecurityUtils;
+import com.raysi.pharmaflow.compliance.service.UniversalRevisionService;
 import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
 import com.raysi.pharmaflow.inventory.model.AdjustmentType;
 import com.raysi.pharmaflow.inventory.model.ExpiryStatus;
@@ -70,6 +72,7 @@ public class InventoryServiceImpl implements InventoryService {
     private final SupplierReturnRepository supplierReturnRepository;
     private final SupplierPayablesService supplierPayablesService;
     private final TenantService tenantService;
+    private final UniversalRevisionService revisionService;
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
 
@@ -83,6 +86,7 @@ public class InventoryServiceImpl implements InventoryService {
             SupplierReturnRepository supplierReturnRepository,
             SupplierPayablesService supplierPayablesService,
             TenantService tenantService,
+            UniversalRevisionService revisionService,
             ApplicationEventPublisher eventPublisher,
             TransactionTemplate transactionTemplate
     ) {
@@ -95,6 +99,7 @@ public class InventoryServiceImpl implements InventoryService {
         this.supplierReturnRepository = supplierReturnRepository;
         this.supplierPayablesService = supplierPayablesService;
         this.tenantService = tenantService;
+        this.revisionService = revisionService;
         this.eventPublisher = eventPublisher;
         this.transactionTemplate = transactionTemplate;
     }
@@ -272,7 +277,191 @@ public class InventoryServiceImpl implements InventoryService {
                 : null);
         supplier.setActive(true);
         supplier.setCreatedAt(Instant.now());
-        return supplierPayablesService.toSupplierDto(tenantId, supplierRepository.save(supplier));
+        Supplier saved = supplierRepository.saveAndFlush(supplier);
+        revisionService.recordRevision(
+                tenantId,
+                "SUPPLIER",
+                String.valueOf(Objects.requireNonNull(saved.getId())),
+                saved.getName(),
+                "CREATED",
+                Map.of(),
+                supplierSnapshot(saved),
+                SUPPLIER_FIELD_SPECS,
+                "Created wholesale supplier " + saved.getName()
+        );
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "SUPPLIER_UPDATED"));
+        return supplierPayablesService.toSupplierDto(tenantId, saved);
+    }
+
+    @Override
+    @Transactional
+    public InventoryDtos.SupplierDto updateSupplier(Long supplierId, InventoryDtos.UpdateSupplierRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        Supplier supplier = supplierRepository.findAndLockByIdAndTenantId(supplierId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Supplier not found: " + supplierId));
+        String nextName = request.name().trim();
+        if (!nextName.equalsIgnoreCase(supplier.getName())
+                && supplierRepository.existsByTenantIdAndNameIgnoreCase(tenantId, nextName)) {
+            throw new BusinessRuleException("DUPLICATE_SUPPLIER", "Supplier already exists: " + nextName);
+        }
+
+        Map<String, Object> beforeSnap = supplierSnapshot(supplier);
+        supplier.setName(nextName);
+        supplier.setContactPerson(request.contactPerson() != null ? request.contactPerson().trim() : "");
+        supplier.setPhone(request.phone() != null ? request.phone().trim() : "");
+        supplier.setTaxId(request.taxId() != null ? request.taxId().trim() : "");
+        supplier.setAddress(request.address() != null ? request.address().trim() : "");
+        supplier.setDefaultCreditDays(Math.max(0, request.defaultCreditDays()));
+        supplier.setGstVatNumber(request.gstVatNumber() != null && !request.gstVatNumber().isBlank()
+                ? request.gstVatNumber().trim()
+                : null);
+        supplier.setBankOrUpiDetails(request.bankOrUpiDetails() != null && !request.bankOrUpiDetails().isBlank()
+                ? request.bankOrUpiDetails().trim()
+                : null);
+        supplier.setActive(request.active());
+
+        Supplier saved = supplierRepository.saveAndFlush(supplier);
+        Map<String, Object> afterSnap = supplierSnapshot(saved);
+        revisionService.recordRevision(
+                tenantId,
+                "SUPPLIER",
+                String.valueOf(supplierId),
+                saved.getName(),
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                SUPPLIER_FIELD_SPECS,
+                request.reason()
+        );
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.SUPPLIER_UPDATED,
+                "Supplier",
+                String.valueOf(supplierId),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Updated supplier profile for " + saved.getName(),
+                beforeSnap,
+                afterSnap
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "SUPPLIER_UPDATED"));
+        return supplierPayablesService.toSupplierDto(tenantId, saved);
+    }
+
+    @Override
+    @Transactional
+    public InventoryDtos.StockBatchDto updateBatch(Long batchId, InventoryDtos.UpdateBatchRequest request) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        StockBatch batch = stockBatchRepository.findAndLockByIdAndTenantId(batchId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Stock batch not found: " + batchId));
+        CatalogDtos.MedicineItemDto item = catalogService.getMedicine(batch.getItemId());
+        String nextBatchNo = request.batchNumber().trim().toUpperCase();
+        if (!nextBatchNo.equalsIgnoreCase(batch.getBatchNumber())) {
+            stockBatchRepository.findByTenantIdAndItemIdAndBatchNumberIgnoreCase(tenantId, batch.getItemId(), nextBatchNo)
+                    .filter(existing -> !Objects.equals(existing.getId(), batchId))
+                    .ifPresent(existing -> {
+                        throw new BusinessRuleException("DUPLICATE_BATCH",
+                                "Batch number " + nextBatchNo + " already exists for " + item.brandName());
+                    });
+        }
+
+        Map<String, Object> beforeSnap = batchSnapshot(batch);
+        batch.setBatchNumber(nextBatchNo);
+        batch.setExpiryDate(request.expiryDate());
+        batch.setMrpPerPack(request.mrpPerPack().setScale(2, RoundingMode.HALF_UP));
+        batch.setPurchaseRatePerPack(request.purchaseRatePerPack().setScale(2, RoundingMode.HALF_UP));
+        batch.setUpdatedAt(Instant.now());
+        StockBatch saved = stockBatchRepository.saveAndFlush(batch);
+        Map<String, Object> afterSnap = batchSnapshot(saved);
+
+        revisionService.recordRevision(
+                tenantId,
+                "BATCH",
+                String.valueOf(batchId),
+                item.brandName() + " · " + saved.getBatchNumber(),
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                BATCH_FIELD_SPECS,
+                request.reason()
+        );
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.BATCH_UPDATED,
+                "StockBatch",
+                String.valueOf(batchId),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Updated batch " + saved.getBatchNumber() + " for " + item.brandName(),
+                beforeSnap,
+                afterSnap
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "STOCK_UPDATED"));
+        return toBatchDto(saved, item, LocalDate.now());
+    }
+
+    @Override
+    @Transactional
+    public InventoryDtos.PurchaseInvoiceDto updatePurchaseMetadata(
+            Long purchaseId,
+            InventoryDtos.UpdatePurchaseMetadataRequest request
+    ) {
+        UUID tenantId = SecurityUtils.currentTenantId();
+        PurchaseInvoice invoice = purchaseInvoiceRepository.findByIdAndTenantId(purchaseId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Purchase invoice not found: " + purchaseId));
+        String nextInvNo = request.invoiceNumber().trim();
+        if (!nextInvNo.equalsIgnoreCase(invoice.getInvoiceNumber())
+                && purchaseInvoiceRepository.existsByTenantIdAndSupplierIdAndInvoiceNumberIgnoreCase(
+                        tenantId, invoice.getSupplierId(), nextInvNo)) {
+            throw new BusinessRuleException("DUPLICATE_PURCHASE_INVOICE",
+                    "Invoice number " + nextInvNo + " already exists for this supplier.");
+        }
+
+        Map<String, Object> beforeSnap = purchaseSnapshot(invoice);
+        invoice.setInvoiceNumber(nextInvNo);
+        invoice.setInvoiceDate(request.invoiceDate());
+        invoice.setCreditDays(Math.max(0, request.creditDays()));
+        invoice.setDueDate(request.dueDate() != null
+                ? request.dueDate()
+                : request.invoiceDate().plusDays(Math.max(0, request.creditDays())));
+        invoice.setNotes(request.notes() != null ? request.notes().trim() : "");
+
+        PurchaseInvoice saved = purchaseInvoiceRepository.saveAndFlush(invoice);
+        Map<String, Object> afterSnap = purchaseSnapshot(saved);
+
+        revisionService.recordRevision(
+                tenantId,
+                "PURCHASE",
+                String.valueOf(purchaseId),
+                saved.getInvoiceNumber(),
+                "UPDATED",
+                beforeSnap,
+                afterSnap,
+                PURCHASE_FIELD_SPECS,
+                request.reason()
+        );
+        eventPublisher.publishEvent(new AuditLogEvent(
+                tenantId,
+                AuditLogEvent.AuditActionType.PURCHASE_UPDATED,
+                "PurchaseInvoice",
+                String.valueOf(purchaseId),
+                SecurityUtils.currentUsername(),
+                SecurityUtils.currentTerminalCode(),
+                "Updated metadata for purchase invoice " + saved.getInvoiceNumber(),
+                beforeSnap,
+                afterSnap
+        ));
+        eventPublisher.publishEvent(new TenantDataChangedEvent(tenantId, "PURCHASE_UPDATED"));
+
+        String supplierName = supplierRepository.findByIdAndTenantId(saved.getSupplierId(), tenantId)
+                .map(Supplier::getName)
+                .orElse("Supplier #" + saved.getSupplierId());
+        Set<Long> itemIds = saved.getItems().stream().map(PurchaseItem::getItemId).collect(Collectors.toSet());
+        Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
+        List<InventoryDtos.PurchasePaymentSplitDto> splits = supplierPayablesService
+                .loadSplitsByPurchase(tenantId, List.of(purchaseId))
+                .getOrDefault(purchaseId, List.of());
+        return mapPurchaseInvoiceDto(saved, supplierName, catalogMap, splits);
     }
 
     @Override
@@ -291,9 +480,17 @@ public class InventoryServiceImpl implements InventoryService {
                 .map(PurchaseItem::getItemId)
                 .collect(Collectors.toSet());
         Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
+        List<Long> purchaseIds = invoices.stream().map(PurchaseInvoice::getId).filter(Objects::nonNull).toList();
+        Map<Long, List<InventoryDtos.PurchasePaymentSplitDto>> splitsByPurchase =
+                supplierPayablesService.loadSplitsByPurchase(tenantId, purchaseIds);
 
         return invoices.stream()
-                .map(inv -> mapPurchaseInvoiceDto(inv, supplierNames.getOrDefault(inv.getSupplierId(), "Supplier #" + inv.getSupplierId()), catalogMap))
+                .map(inv -> mapPurchaseInvoiceDto(
+                        inv,
+                        supplierNames.getOrDefault(inv.getSupplierId(), "Supplier #" + inv.getSupplierId()),
+                        catalogMap,
+                        splitsByPurchase.getOrDefault(inv.getId(), List.of())
+                ))
                 .toList();
     }
 
@@ -416,8 +613,20 @@ public class InventoryServiceImpl implements InventoryService {
         invoice.setTotalAmount(subtotal.add(totalTax).setScale(2, RoundingMode.HALF_UP));
 
         PurchaseInvoice savedInvoice = purchaseInvoiceRepository.saveAndFlush(invoice);
-        supplierPayablesService.applyPurchasePayable(tenantId, supplier, savedInvoice, request);
-        InventoryDtos.PurchaseInvoiceDto dto = mapPurchaseInvoiceDto(savedInvoice, supplier.getName(), catalogMap);
+        List<InventoryDtos.PurchasePaymentSplitDto> splits = supplierPayablesService.applyPurchasePayable(tenantId, supplier, savedInvoice, request);
+        InventoryDtos.PurchaseInvoiceDto dto = mapPurchaseInvoiceDto(savedInvoice, supplier.getName(), catalogMap, splits);
+
+        revisionService.recordRevision(
+                tenantId,
+                "PURCHASE",
+                String.valueOf(savedInvoice.getId()),
+                savedInvoice.getInvoiceNumber(),
+                "CREATED",
+                Map.of(),
+                purchaseSnapshot(savedInvoice),
+                PURCHASE_FIELD_SPECS,
+                "Recorded wholesale invoice from " + supplier.getName()
+        );
 
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
@@ -497,6 +706,18 @@ public class InventoryServiceImpl implements InventoryService {
                 "baseUnitsAvailable", updated,
                 "adjustmentType", savedAdj.getAdjustmentType().name(),
                 "reason", savedAdj.getReason()
+        );
+
+        revisionService.recordRevision(
+                tenantId,
+                "BATCH",
+                String.valueOf(batch.getId()),
+                item.brandName() + " · " + batch.getBatchNumber(),
+                "STOCK_ADJUSTED",
+                Map.of("baseUnitsAvailable", previous),
+                Map.of("baseUnitsAvailable", updated),
+                List.of(UniversalRevisionService.FieldSpec.of("baseUnitsAvailable", "Available Base Units")),
+                request.adjustmentType().name() + ": " + request.reason().trim()
         );
 
         eventPublisher.publishEvent(new AuditLogEvent(
@@ -820,6 +1041,17 @@ public class InventoryServiceImpl implements InventoryService {
         adj.setTerminalCode(SecurityUtils.currentTerminalCode());
         adj.setCreatedAt(Instant.now());
         StockAdjustment savedAdj = stockAdjustmentRepository.save(adj);
+        revisionService.recordRevision(
+                tenantId,
+                "BATCH",
+                String.valueOf(batch.getId()),
+                "Batch " + batch.getBatchNumber(),
+                "STOCK_ADJUSTED",
+                Map.of("baseUnitsAvailable", previous),
+                Map.of("baseUnitsAvailable", remainingAfterQuarantine),
+                List.of(UniversalRevisionService.FieldSpec.of("baseUnitsAvailable", "Available Base Units")),
+                "Quarantined (" + sourceType + "): " + request.reason().trim()
+        );
 
         return recordQuarantineInternal(
                 tenantId,
@@ -1228,6 +1460,15 @@ public class InventoryServiceImpl implements InventoryService {
             String supplierName,
             Map<Long, CatalogDtos.MedicineItemDto> catalogMap
     ) {
+        return mapPurchaseInvoiceDto(inv, supplierName, catalogMap, List.of());
+    }
+
+    public static InventoryDtos.PurchaseInvoiceDto mapPurchaseInvoiceDto(
+            PurchaseInvoice inv,
+            String supplierName,
+            Map<Long, CatalogDtos.MedicineItemDto> catalogMap,
+            List<InventoryDtos.PurchasePaymentSplitDto> paymentSplits
+    ) {
         List<InventoryDtos.PurchaseItemDto> itemDtos = inv.getItems().stream().map(pi -> {
             CatalogDtos.MedicineItemDto med = catalogMap.get(pi.getItemId());
             return new InventoryDtos.PurchaseItemDto(
@@ -1269,8 +1510,75 @@ public class InventoryServiceImpl implements InventoryService {
                 inv.getBalancePayable(),
                 inv.getCreditDays(),
                 inv.getDueDate(),
-                inv.getPaymentReference()
+                inv.getPaymentReference(),
+                paymentSplits
         );
+    }
+
+    private static final List<UniversalRevisionService.FieldSpec> SUPPLIER_FIELD_SPECS = List.of(
+            UniversalRevisionService.FieldSpec.of("name", "Supplier Name"),
+            UniversalRevisionService.FieldSpec.of("contactPerson", "Contact Person"),
+            UniversalRevisionService.FieldSpec.of("phone", "Phone"),
+            UniversalRevisionService.FieldSpec.of("taxId", "PAN / Tax ID"),
+            UniversalRevisionService.FieldSpec.of("gstVatNumber", "GST / VAT Number"),
+            UniversalRevisionService.FieldSpec.of("defaultCreditDays", "Default Credit Days"),
+            UniversalRevisionService.FieldSpec.of("bankOrUpiDetails", "Bank / UPI Details"),
+            UniversalRevisionService.FieldSpec.of("address", "Address"),
+            UniversalRevisionService.FieldSpec.of("active", "Active Status")
+    );
+
+    private static final List<UniversalRevisionService.FieldSpec> BATCH_FIELD_SPECS = List.of(
+            UniversalRevisionService.FieldSpec.of("batchNumber", "Batch #"),
+            UniversalRevisionService.FieldSpec.of("expiryDate", "Expiry Date"),
+            UniversalRevisionService.FieldSpec.of("mrpPerPack", "MRP / Pack"),
+            UniversalRevisionService.FieldSpec.of("purchaseRatePerPack", "Purchase Cost / Pack"),
+            UniversalRevisionService.FieldSpec.of("baseUnitsAvailable", "Available Base Units")
+    );
+
+    private static final List<UniversalRevisionService.FieldSpec> PURCHASE_FIELD_SPECS = List.of(
+            UniversalRevisionService.FieldSpec.of("invoiceNumber", "Invoice #"),
+            UniversalRevisionService.FieldSpec.of("invoiceDate", "Invoice Date"),
+            UniversalRevisionService.FieldSpec.of("creditDays", "Credit Days"),
+            UniversalRevisionService.FieldSpec.of("dueDate", "Due Date"),
+            UniversalRevisionService.FieldSpec.of("notes", "Notes"),
+            UniversalRevisionService.FieldSpec.of("paymentStatus", "Payment Status"),
+            UniversalRevisionService.FieldSpec.of("totalAmount", "Invoice Total")
+    );
+
+    private static Map<String, Object> supplierSnapshot(Supplier s) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("name", s.getName());
+        snap.put("contactPerson", s.getContactPerson());
+        snap.put("phone", s.getPhone());
+        snap.put("taxId", s.getTaxId());
+        snap.put("gstVatNumber", s.getGstVatNumber());
+        snap.put("defaultCreditDays", s.getDefaultCreditDays());
+        snap.put("bankOrUpiDetails", s.getBankOrUpiDetails());
+        snap.put("address", s.getAddress());
+        snap.put("active", s.isActive());
+        return snap;
+    }
+
+    private static Map<String, Object> batchSnapshot(StockBatch b) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("batchNumber", b.getBatchNumber());
+        snap.put("expiryDate", String.valueOf(b.getExpiryDate()));
+        snap.put("mrpPerPack", b.getMrpPerPack());
+        snap.put("purchaseRatePerPack", b.getPurchaseRatePerPack());
+        snap.put("baseUnitsAvailable", b.getBaseUnitsAvailable());
+        return snap;
+    }
+
+    private static Map<String, Object> purchaseSnapshot(PurchaseInvoice inv) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("invoiceNumber", inv.getInvoiceNumber());
+        snap.put("invoiceDate", String.valueOf(inv.getInvoiceDate()));
+        snap.put("creditDays", inv.getCreditDays());
+        snap.put("dueDate", inv.getDueDate() != null ? String.valueOf(inv.getDueDate()) : null);
+        snap.put("notes", inv.getNotes());
+        snap.put("paymentStatus", inv.getPaymentStatus());
+        snap.put("totalAmount", inv.getTotalAmount());
+        return snap;
     }
 
     private InventoryDtos.StockAdjustmentDto toAdjustmentDto(

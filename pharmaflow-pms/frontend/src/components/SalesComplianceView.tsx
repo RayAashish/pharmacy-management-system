@@ -42,7 +42,7 @@ export const SalesComplianceView: React.FC<SalesComplianceViewProps> = ({
   userRole,
   onReturnCompleted,
 }) => {
-  const currency = storeSettings.currencySymbol || '$';
+  const currency = storeSettings.currencySymbol || 'Rs';
   const canSupervise = userRole === 'ADMIN' || userRole === 'PHARMACIST';
 
   const [tab, setTab] = useState<'invoices' | 'returns' | 'controlled' | 'audit'>('invoices');

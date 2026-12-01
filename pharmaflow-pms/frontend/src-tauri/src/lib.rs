@@ -510,7 +510,7 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
                 let mut guard = handle.0.lock().unwrap();
                 guard.status.state = "ERROR".to_string();
                 guard.status.message = "PostgreSQL binaries (initdb/pg_ctl) not found. Install PostgreSQL 16+ or switch to LAN Client Mode.".to_string();
-                update_tray_label(&guard, "PharmaFlow — DB Not Found");
+                update_tray_label(&guard, "NepalPharma — DB Not Found");
                 let snap = guard.status.clone();
                 drop(guard);
                 emit_runtime_status(&app, &snap);
@@ -525,7 +525,7 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
                 guard.status.state = "ERROR".to_string();
                 guard.status.message = err;
                 guard.status.postgres_binary = Some(pg_bin_dir.to_string_lossy().to_string());
-                update_tray_label(&guard, "PharmaFlow — PG Error");
+                update_tray_label(&guard, "NepalPharma — PG Error");
                 let snap = guard.status.clone();
                 drop(guard);
                 emit_runtime_status(&app, &snap);
@@ -539,7 +539,7 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
                 let mut guard = handle.0.lock().unwrap();
                 guard.status.state = "ERROR".to_string();
                 guard.status.message = "Bundled Java 25 JRE not found or incompatible with CPU architecture. Install OpenJDK 25 or switch to LAN Client Mode.".to_string();
-                update_tray_label(&guard, "PharmaFlow — Java Missing");
+                update_tray_label(&guard, "NepalPharma — Java Missing");
                 let snap = guard.status.clone();
                 drop(guard);
                 emit_runtime_status(&app, &snap);
@@ -553,7 +553,7 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
                 let mut guard = handle.0.lock().unwrap();
                 guard.status.state = "ERROR".to_string();
                 guard.status.message = "Bundled pharmaflow-backend.jar not found.".to_string();
-                update_tray_label(&guard, "PharmaFlow — JAR Missing");
+                update_tray_label(&guard, "NepalPharma — JAR Missing");
                 let snap = guard.status.clone();
                 drop(guard);
                 emit_runtime_status(&app, &snap);
@@ -566,7 +566,7 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
             None => {
                 let mut guard = handle.0.lock().unwrap();
                 guard.status.state = "ERROR".to_string();
-                guard.status.message = "Unable to bind local port for PharmaFlow backend.".to_string();
+                guard.status.message = "Unable to bind local port for NepalPharma backend.".to_string();
                 let snap = guard.status.clone();
                 drop(guard);
                 emit_runtime_status(&app, &snap);
@@ -663,7 +663,7 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
             guard.status.postgres_binary = Some(pg_bin_dir.to_string_lossy().to_string());
             guard.status.state = "STARTING".to_string();
             guard.status.message = format!("Booting local Java 25 server on port {http_port}...");
-            update_tray_label(&guard, &format!("PharmaFlow — Booting (:{http_port})"));
+            update_tray_label(&guard, &format!("NepalPharma — Booting (:{http_port})"));
             let snap = guard.status.clone();
             drop(guard);
             emit_runtime_status(&app, &snap);
@@ -682,7 +682,7 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
                     if let Ok(Some(exit_status)) = ch.try_wait() {
                         guard.status.state = "ERROR".to_string();
                         guard.status.message = format!("Backend exited prematurely ({exit_status}). Check logs: {}", backend_log.to_string_lossy());
-                        update_tray_label(&guard, "PharmaFlow — Backend Stopped");
+                        update_tray_label(&guard, "NepalPharma — Backend Stopped");
                         let snap = guard.status.clone();
                         drop(guard);
                         emit_runtime_status(&app, &snap);
@@ -703,11 +703,11 @@ fn launch_standalone_async(app: AppHandle, handle: SupervisorHandle) {
             guard.status.message = format!(
                 "Standalone Server Ready · Local Postgres :{pg_port} · LAN URL {lan_url}"
             );
-            update_tray_label(&guard, &format!("PharmaFlow — Running (:{http_port})"));
+            update_tray_label(&guard, &format!("NepalPharma — Running (:{http_port})"));
         } else if !ready && guard.status.state != "ERROR" {
             guard.status.state = "ERROR".to_string();
             guard.status.message = format!("Backend startup timed out. Inspect {}", backend_log.to_string_lossy());
-            update_tray_label(&guard, "PharmaFlow — Startup Timeout");
+            update_tray_label(&guard, "NepalPharma — Startup Timeout");
         }
         let snap = guard.status.clone();
         drop(guard);
@@ -751,7 +751,7 @@ fn set_connection_mode(
                 guard.status.postgres_port = None;
                 guard.status.state = "READY".to_string();
                 guard.status.message = format!("LAN Client Terminal -> {target_url}");
-                update_tray_label(&guard, &format!("PharmaFlow — Client ({target_url})"));
+                update_tray_label(&guard, &format!("NepalPharma — Client ({target_url})"));
             }
             DesktopConnectionMode::Standalone => {
                 let fallback_url = format!("http://127.0.0.1:{}", guard.config.preferred_port);
@@ -759,7 +759,7 @@ fn set_connection_mode(
                 guard.status.server_url = fallback_url;
                 guard.status.state = "STARTING".to_string();
                 guard.status.message = "Starting bundled Java 25 server & PostgreSQL...".to_string();
-                update_tray_label(&guard, "PharmaFlow — Starting...");
+                update_tray_label(&guard, "NepalPharma — Starting...");
             }
         }
         guard.status.clone()
@@ -1060,14 +1060,19 @@ fn focus_main_window(app: &AppHandle) {
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     // Deliberately omit PredefinedMenuItem::hide (Cmd+H) so POS Hold Bill (Cmd+H),
     // Search (Cmd+F), and Finalize & Print (Cmd+P) reach the POS keyboard handler.
+    let is_admin = app.config().identifier.ends_with(".admin")
+        || app.package_info().name == "NepalPharma Control";
+    let brand_label = if is_admin { "NepalPharma Control" } else { "NepalPharma" };
+    let about_label = format!("About {brand_label}");
+    let quit_label = format!("Quit {brand_label}");
     let app_submenu = Submenu::with_items(
         app,
-        "PharmaFlow",
+        brand_label,
         true,
         &[
-            &PredefinedMenuItem::about(app, Some("About PharmaFlow"), None)?,
+            &PredefinedMenuItem::about(app, Some(&about_label), None)?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::quit(app, Some("Quit PharmaFlow"))?,
+            &PredefinedMenuItem::quit(app, Some(&quit_label))?,
         ],
     )?;
 
@@ -1106,7 +1111,7 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let is_admin_control = app.config().identifier.ends_with(".admin")
-                || app.package_info().name == "PharmaFlow Control";
+                || app.package_info().name == "NepalPharma Control";
             let app_data_dir = app
                 .path()
                 .app_data_dir()
@@ -1139,7 +1144,7 @@ pub fn run() {
                     DesktopConnectionMode::Client => "READY".to_string(),
                 },
                 message: if is_admin_control {
-                    format!("PharmaFlow Control -> {initial_url}")
+                    format!("NepalPharma Control -> {initial_url}")
                 } else {
                     match config.mode {
                         DesktopConnectionMode::Standalone => {
@@ -1166,11 +1171,11 @@ pub fn run() {
             app.set_menu(menu)?;
 
             let tray_status_label = if is_admin_control {
-                "PharmaFlow Control — Console".to_string()
+                "NepalPharma Control — Console".to_string()
             } else {
                 match config.mode {
-                    DesktopConnectionMode::Standalone => "PharmaFlow — Starting...".to_string(),
-                    DesktopConnectionMode::Client => format!("PharmaFlow — Client ({initial_url})"),
+                    DesktopConnectionMode::Standalone => "NepalPharma — Starting...".to_string(),
+                    DesktopConnectionMode::Client => format!("NepalPharma — Client ({initial_url})"),
                 }
             };
             let status_item = MenuItem::with_id(app, "tray_status", tray_status_label, false, None::<&str>)?;
@@ -1182,7 +1187,7 @@ pub fn run() {
                 None::<&str>,
             )?;
             let backup_now_item = MenuItem::with_id(app, "backup_now", "Trigger Backup Now", true, None::<&str>)?;
-            let quit_label = if is_admin_control { "Quit PharmaFlow Control" } else { "Quit PharmaFlow" };
+            let quit_label = if is_admin_control { "Quit NepalPharma Control" } else { "Quit NepalPharma" };
             let quit_item = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
 
             let tray_menu = if is_admin_control {
@@ -1212,7 +1217,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::with_id("pharmaflow-tray")
                 .menu(&tray_menu)
-                .tooltip(if is_admin_control { "PharmaFlow Control" } else { "PharmaFlow Desktop" })
+                .tooltip(if is_admin_control { "NepalPharma Control" } else { "NepalPharma Desktop" })
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open_pos" => {
@@ -1288,7 +1293,7 @@ pub fn run() {
             open_external_url
         ])
         .build(tauri::generate_context!())
-        .expect("Failed to build PharmaFlow Tauri application");
+        .expect("Failed to build NepalPharma Tauri application");
 
     app.run(|app_handle, event| match event {
         #[cfg(target_os = "macos")]

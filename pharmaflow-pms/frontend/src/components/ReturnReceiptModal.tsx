@@ -17,7 +17,7 @@ export const ReturnReceiptModal: React.FC<ReturnReceiptModalProps> = ({
 }) => {
   const settings = salesReturn.storeSettings;
   const [paperSize, setPaperSize] = useState<PaperSize>(settings.receiptPaperSize);
-  const currency = settings.currencySymbol || '$';
+  const currency = settings.currencySymbol || 'Rs';
   const dt = formatDualDate(salesReturn.createdAt, settings.calendarMode);
   const isA4 = paperSize === 'A4';
   const containerWidth =
@@ -210,8 +210,9 @@ export const ReturnReceiptModal: React.FC<ReturnReceiptModalProps> = ({
               </div>
             </div>
 
-            <div className="mt-4 pt-2 border-t border-dashed border-[#94A3B8] text-center text-[10px] text-[#475569]">
-              {settings.receiptFooter}
+            <div className="mt-4 pt-2 border-t border-dashed border-[#94A3B8] text-center text-[10px] text-[#475569] space-y-0.5">
+              <div>{settings.receiptFooter}</div>
+              <div className="text-[9px] text-[#64748B] font-medium">Powered by NepalPharma</div>
             </div>
           </div>
         </div>
