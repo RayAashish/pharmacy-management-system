@@ -423,7 +423,7 @@ public class PurchaseScannerService {
                 String manufacturer = row.manufacturer() != null && !row.manufacturer().isBlank() ? row.manufacturer().trim() : "Wholesale Entry";
                 String sku = row.sku() != null && !row.sku().isBlank()
                         ? row.sku().trim().toUpperCase(Locale.ROOT)
-                        : generateUniqueSku(tenantId, brand);
+                        : catalogService.generateUniqueSku(tenantId, brand);
 
                 CatalogDtos.MedicineItemDto createdMed = catalogService.createMedicine(new CatalogDtos.UpsertMedicineRequest(
                         sku,
@@ -466,7 +466,12 @@ public class PurchaseScannerService {
                         req.invoiceNumber().trim(),
                         req.invoiceDate(),
                         finalNotes,
-                        purchaseLines
+                        purchaseLines,
+                        req.paymentMode(),
+                        req.amountPaid(),
+                        req.creditDays(),
+                        req.dueDate(),
+                        req.paymentReference()
                 )
         );
 
@@ -702,19 +707,6 @@ public class PurchaseScannerService {
             }
         }
         return suppliers.isEmpty() ? null : suppliers.getFirst().getId();
-    }
-
-    private String generateUniqueSku(UUID tenantId, String brandName) {
-        String prefix = brandName.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
-        if (prefix.length() > 6) prefix = prefix.substring(0, 6);
-        if (prefix.isBlank()) prefix = "MED";
-        for (int i = 1; i < 1000; i++) {
-            String candidate = "AI-" + prefix + "-" + String.format("%03d", i);
-            if (!medicineRepository.existsByTenantIdAndSkuIgnoreCase(tenantId, candidate)) {
-                return candidate;
-            }
-        }
-        return "AI-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
     }
 
     private void recordFailedScanLog(

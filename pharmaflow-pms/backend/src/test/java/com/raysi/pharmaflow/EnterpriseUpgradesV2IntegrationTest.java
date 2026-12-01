@@ -18,6 +18,8 @@ import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1100,6 +1102,227 @@ class EnterpriseUpgradesV2IntegrationTest {
                 .andExpect(jsonPath("$.customersAdded").value(0))
                 .andExpect(jsonPath("$.invoicesImported").value(0))
                 .andExpect(jsonPath("$.duplicatesSkipped").value(1));
+    }
+
+    @Test
+    void supplierCreditFifoSettlementPrnOffsetAndAutoSkuFlow() throws Exception {
+        String sfx = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String adminToken = login("admin", "admin123", "kenish-medico", "Counter-1");
+
+        // 1. Smart SKU suggestion + auto-SKU creation when blank SKU is submitted
+        mockMvc.perform(get("/api/v1/catalog/suggest-sku")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .param("brandName", "Amoxilac " + sfx))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sku", org.hamcrest.Matchers.startsWith("PF-AMOX-")));
+
+        MvcResult autoMedRes = mockMvc.perform(post("/api/v1/catalog")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sku": "",
+                                  "brandName": "Amoxilac %s",
+                                  "genericSalt": "Amoxycillin 500mg",
+                                  "manufacturer": "Raysi Labs",
+                                  "dosageForm": "TABLET",
+                                  "unitType": "STRIP",
+                                  "unitsPerPack": 10,
+                                  "hsnOrCategoryCode": "HSN-3004",
+                                  "taxRatePercent": 0,
+                                  "drugSchedule": "GENERAL",
+                                  "reorderLevelBaseUnits": 10,
+                                  "active": true
+                                }
+                                """.formatted(sfx)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode autoMedJson = objectMapper.readTree(autoMedRes.getResponse().getContentAsString());
+        long medId = autoMedJson.get("id").asLong();
+        String generatedSku = autoMedJson.get("sku").asString();
+        assertThat(generatedSku).startsWith("PF-AMOX-");
+
+        // 2. Create supplier with custom credit days, GST/VAT, and Bank/UPI details
+        MvcResult supRes = mockMvc.perform(post("/api/v1/suppliers")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Everest Distributor %s",
+                                  "contactPerson": "Bikash",
+                                  "phone": "+977-9811112222",
+                                  "taxId": "VAT-%s",
+                                  "address": "Biratnagar",
+                                  "defaultCreditDays": 15,
+                                  "gstVatNumber": "VAT-%s",
+                                  "bankOrUpiDetails": "NIC Asia 00112233"
+                                }
+                                """.formatted(sfx, sfx, sfx)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.defaultCreditDays").value(15))
+                .andReturn();
+        long supplierId = objectMapper.readTree(supRes.getResponse().getContentAsString()).get("id").asLong();
+
+        String invDate = LocalDate.now().toString();
+        // 3. Purchase #1: 100% ON CREDIT (10 packs * 100.00 = 1000.00)
+        MvcResult p1Res = mockMvc.perform(post("/api/v1/purchases")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "supplierId": %d,
+                                  "invoiceNumber": "CR1-%s",
+                                  "invoiceDate": "%s",
+                                  "notes": "Full credit batch",
+                                  "paymentMode": "CREDIT",
+                                  "items": [
+                                    {
+                                      "itemId": %d,
+                                      "batchNumber": "CR1B-%s",
+                                      "expiryDate": "%s",
+                                      "packsQuantity": 10,
+                                      "freePacksQuantity": 0,
+                                      "purchaseRatePerPack": 100.00,
+                                      "mrpPerPack": 140.00
+                                    }
+                                  ]
+                                }
+                                """.formatted(supplierId, sfx, invDate, medId, sfx, LocalDate.now().plusMonths(12))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.paymentStatus").value("UNPAID_CREDIT"))
+                .andExpect(jsonPath("$.balancePayable").value(1000.0))
+                .andExpect(jsonPath("$.creditDays").value(15))
+                .andReturn();
+        long purchase1Id = objectMapper.readTree(p1Res.getResponse().getContentAsString()).get("id").asLong();
+
+        // 4. Purchase #2: PARTIAL CREDIT (5 packs * 100.00 = 500.00; paid 200.00 -> due 300.00)
+        MvcResult p2Res = mockMvc.perform(post("/api/v1/purchases")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "supplierId": %d,
+                                  "invoiceNumber": "CR2-%s",
+                                  "invoiceDate": "%s",
+                                  "notes": "Partial paid batch",
+                                  "paymentMode": "BANK_TRANSFER",
+                                  "amountPaid": 200.00,
+                                  "paymentReference": "NEFT-200",
+                                  "items": [
+                                    {
+                                      "itemId": %d,
+                                      "batchNumber": "CR2B-%s",
+                                      "expiryDate": "%s",
+                                      "packsQuantity": 5,
+                                      "freePacksQuantity": 0,
+                                      "purchaseRatePerPack": 100.00,
+                                      "mrpPerPack": 140.00
+                                    }
+                                  ]
+                                }
+                                """.formatted(supplierId, sfx, invDate, medId, sfx, LocalDate.now().plusMonths(10))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.paymentStatus").value("PARTIAL_CREDIT"))
+                .andExpect(jsonPath("$.amountPaid").value(200.0))
+                .andExpect(jsonPath("$.balancePayable").value(300.0))
+                .andReturn();
+        long purchase2Id = objectMapper.readTree(p2Res.getResponse().getContentAsString()).get("id").asLong();
+
+        // Check Insights overview reports distributor payables >= 1300.00
+        MvcResult insRes = mockMvc.perform(get("/api/v1/insights/overview")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode insJson = objectMapper.readTree(insRes.getResponse().getContentAsString());
+        assertThat(dec(insJson, "totalDistributorPayables")).isGreaterThanOrEqualTo(new BigDecimal("1300.00"));
+
+        // 5. Settle 1100.00 via BANK_TRANSFER (settles CR1 1000.00 + 100.00 off CR2 -> 200.00 remaining)
+        mockMvc.perform(post("/api/v1/suppliers/" + supplierId + "/payments")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "amount": 1100.00,
+                                  "paymentMode": "BANK_TRANSFER",
+                                  "referenceNumber": "NEFT-%s",
+                                  "notes": "FIFO settlement"
+                                }
+                                """.formatted(sfx)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.supplier.payableBalance").value(200.0))
+                .andExpect(jsonPath("$.ledgerEntry.entryType").value("SUPPLIER_PAYMENT"))
+                .andExpect(jsonPath("$.ledgerEntry.runningPayableBalance").value(200.0));
+
+        // Fetch batch id for CR2B to issue a 1-pack (10 base units = 100.00) PRN with payable offset
+        MvcResult invRes = mockMvc.perform(get("/api/v1/inventory")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .param("q", "Amoxilac " + sfx))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode invList = objectMapper.readTree(invRes.getResponse().getContentAsString());
+        long batch2Id = -1L;
+        for (JsonNode b : invList.get(0).get("batches")) {
+            if (("CR2B-" + sfx).equals(b.get("batchNumber").asString())) {
+                batch2Id = b.get("id").asLong();
+                break;
+            }
+        }
+        assertThat(batch2Id).isPositive();
+
+        // 6. PRN return with adjustAgainstPayable = true reduces remaining payable from 200.00 -> 100.00
+        mockMvc.perform(post("/api/v1/purchases/returns")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "supplierId": %d,
+                                  "returnDate": "%s",
+                                  "notes": "Offset against supplier payable",
+                                  "adjustAgainstPayable": true,
+                                  "items": [
+                                    {
+                                      "batchId": %d,
+                                      "baseUnitsReturned": 10,
+                                      "reason": "Damaged pack return"
+                                    }
+                                  ]
+                                }
+                                """.formatted(supplierId, invDate, batch2Id)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.adjustAgainstPayable").value(true))
+                .andExpect(jsonPath("$.creditOffsetApplied").value(100.0));
+
+        // 7. Verify ledger reflects remaining 100.00 payable and updated purchase statuses
+        MvcResult ledgerRes = mockMvc.perform(get("/api/v1/suppliers/" + supplierId + "/ledger")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.supplier.payableBalance").value(100.0))
+                .andReturn();
+        JsonNode ledgerJson = objectMapper.readTree(ledgerRes.getResponse().getContentAsString());
+        Map<Long, String> statusByPurchase = new LinkedHashMap<>();
+        for (JsonNode p : ledgerJson.get("purchases")) {
+            statusByPurchase.put(p.get("id").asLong(), p.get("paymentStatus").asString());
+        }
+        assertThat(statusByPurchase.get(purchase1Id)).isEqualTo("PAID");
+        assertThat(statusByPurchase.get(purchase2Id)).isEqualTo("PARTIAL_CREDIT");
+
+        // 8. Overpayment guard: paying 500.00 when balance is 100.00 must be rejected with 422 PAYMENT_EXCEEDS_PAYABLE
+        mockMvc.perform(post("/api/v1/suppliers/" + supplierId + "/payments")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Terminal-Code", "Counter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "amount": 500.00,
+                                  "paymentMode": "CASH"
+                                }
+                                """))
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.code").value("PAYMENT_EXCEEDS_PAYABLE"));
     }
 
     private String login(String username, String password, String tenantSlug, String terminalCode) throws Exception {

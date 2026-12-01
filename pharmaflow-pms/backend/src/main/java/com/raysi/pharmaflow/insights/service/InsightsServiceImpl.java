@@ -619,6 +619,22 @@ public class InsightsServiceImpl implements InsightsService {
         );
 
         int refillsDueCount = customerService.listRefillAlerts(3, 7).size();
+        BigDecimal totalDistributorPayables = scale2(jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(payable_balance), 0) FROM suppliers WHERE tenant_id = ?",
+                BigDecimal.class,
+                tenantId
+        ));
+        BigDecimal payablesDueNext7Days = scale2(jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(balance_payable), 0) FROM purchase_invoices WHERE tenant_id = ? AND balance_payable > 0 AND due_date IS NOT NULL AND due_date <= ?",
+                BigDecimal.class,
+                tenantId,
+                Date.valueOf(today.plusDays(7))
+        ));
+        BigDecimal totalCustomerReceivables = scale2(jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(credit_balance), 0) FROM customers WHERE tenant_id = ? AND deleted_at IS NULL",
+                BigDecimal.class,
+                tenantId
+        ));
 
         return new InsightsDtos.InsightsOverviewDto(
                 resolvedFrom,
@@ -651,7 +667,10 @@ public class InsightsServiceImpl implements InsightsService {
                 smartReorderItems,
                 rateHikeAlerts,
                 List.copyOf(staffMap.values()),
-                refillsDueCount
+                refillsDueCount,
+                totalDistributorPayables,
+                payablesDueNext7Days,
+                totalCustomerReceivables
         );
     }
 

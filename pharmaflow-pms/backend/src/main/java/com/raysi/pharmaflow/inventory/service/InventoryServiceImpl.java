@@ -54,9 +54,6 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import java.util.Set;
-import java.util.UUID;
-import java.util.stream.Collectors;
 
 @Service
 public class InventoryServiceImpl implements InventoryService {
@@ -71,6 +68,7 @@ public class InventoryServiceImpl implements InventoryService {
     private final StockAdjustmentRepository stockAdjustmentRepository;
     private final QuarantineStockLogRepository quarantineStockLogRepository;
     private final SupplierReturnRepository supplierReturnRepository;
+    private final SupplierPayablesService supplierPayablesService;
     private final TenantService tenantService;
     private final ApplicationEventPublisher eventPublisher;
     private final TransactionTemplate transactionTemplate;
@@ -83,6 +81,7 @@ public class InventoryServiceImpl implements InventoryService {
             StockAdjustmentRepository stockAdjustmentRepository,
             QuarantineStockLogRepository quarantineStockLogRepository,
             SupplierReturnRepository supplierReturnRepository,
+            SupplierPayablesService supplierPayablesService,
             TenantService tenantService,
             ApplicationEventPublisher eventPublisher,
             TransactionTemplate transactionTemplate
@@ -94,6 +93,7 @@ public class InventoryServiceImpl implements InventoryService {
         this.stockAdjustmentRepository = stockAdjustmentRepository;
         this.quarantineStockLogRepository = quarantineStockLogRepository;
         this.supplierReturnRepository = supplierReturnRepository;
+        this.supplierPayablesService = supplierPayablesService;
         this.tenantService = tenantService;
         this.eventPublisher = eventPublisher;
         this.transactionTemplate = transactionTemplate;
@@ -242,9 +242,7 @@ public class InventoryServiceImpl implements InventoryService {
     @Transactional(readOnly = true)
     public List<InventoryDtos.SupplierDto> listSuppliers() {
         UUID tenantId = SecurityUtils.currentTenantId();
-        return supplierRepository.findByTenantIdOrderByNameAsc(tenantId).stream()
-                .map(this::toSupplierDto)
-                .toList();
+        return supplierPayablesService.listSuppliersWithPayables(tenantId);
     }
 
     @Override
@@ -262,9 +260,19 @@ public class InventoryServiceImpl implements InventoryService {
         supplier.setPhone(request.phone() != null ? request.phone().trim() : "");
         supplier.setTaxId(request.taxId() != null ? request.taxId().trim() : "");
         supplier.setAddress(request.address() != null ? request.address().trim() : "");
+        supplier.setPayableBalance(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+        supplier.setDefaultCreditDays(request.defaultCreditDays() != null
+                ? Math.max(0, request.defaultCreditDays())
+                : 30);
+        supplier.setGstVatNumber(request.gstVatNumber() != null && !request.gstVatNumber().isBlank()
+                ? request.gstVatNumber().trim()
+                : null);
+        supplier.setBankOrUpiDetails(request.bankOrUpiDetails() != null && !request.bankOrUpiDetails().isBlank()
+                ? request.bankOrUpiDetails().trim()
+                : null);
         supplier.setActive(true);
         supplier.setCreatedAt(Instant.now());
-        return toSupplierDto(supplierRepository.save(supplier));
+        return supplierPayablesService.toSupplierDto(tenantId, supplierRepository.save(supplier));
     }
 
     @Override
@@ -285,7 +293,7 @@ public class InventoryServiceImpl implements InventoryService {
         Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
 
         return invoices.stream()
-                .map(inv -> toPurchaseInvoiceDto(inv, supplierNames.getOrDefault(inv.getSupplierId(), "Supplier #" + inv.getSupplierId()), catalogMap))
+                .map(inv -> mapPurchaseInvoiceDto(inv, supplierNames.getOrDefault(inv.getSupplierId(), "Supplier #" + inv.getSupplierId()), catalogMap))
                 .toList();
     }
 
@@ -311,7 +319,7 @@ public class InventoryServiceImpl implements InventoryService {
             UUID tenantId,
             InventoryDtos.CreatePurchaseInvoiceRequest request
     ) {
-        Supplier supplier = supplierRepository.findByIdAndTenantId(request.supplierId(), tenantId)
+        Supplier supplier = supplierRepository.findAndLockByIdAndTenantId(request.supplierId(), tenantId)
                 .orElseThrow(() -> new NotFoundException("Supplier not found: " + request.supplierId()));
         if (!supplier.isActive()) {
             throw new BusinessRuleException("SUPPLIER_INACTIVE", "Supplier is inactive: " + supplier.getName());
@@ -408,7 +416,8 @@ public class InventoryServiceImpl implements InventoryService {
         invoice.setTotalAmount(subtotal.add(totalTax).setScale(2, RoundingMode.HALF_UP));
 
         PurchaseInvoice savedInvoice = purchaseInvoiceRepository.saveAndFlush(invoice);
-        InventoryDtos.PurchaseInvoiceDto dto = toPurchaseInvoiceDto(savedInvoice, supplier.getName(), catalogMap);
+        supplierPayablesService.applyPurchasePayable(tenantId, supplier, savedInvoice, request);
+        InventoryDtos.PurchaseInvoiceDto dto = mapPurchaseInvoiceDto(savedInvoice, supplier.getName(), catalogMap);
 
         eventPublisher.publishEvent(new AuditLogEvent(
                 tenantId,
@@ -923,7 +932,7 @@ public class InventoryServiceImpl implements InventoryService {
             UUID tenantId,
             InventoryDtos.CreateSupplierReturnRequest request
     ) {
-        Supplier supplier = supplierRepository.findByIdAndTenantId(request.supplierId(), tenantId)
+        Supplier supplier = supplierRepository.findAndLockByIdAndTenantId(request.supplierId(), tenantId)
                 .orElseThrow(() -> new NotFoundException("Supplier not found: " + request.supplierId()));
 
         TenantDtos.StoreSettingsDto storeSettings = tenantService.getStoreSettings();
@@ -938,6 +947,7 @@ public class InventoryServiceImpl implements InventoryService {
         sr.setCreatedBy(SecurityUtils.currentUsername());
         sr.setReturnDate(request.returnDate());
         sr.setNotes(request.notes() != null ? request.notes().trim() : "");
+        sr.setAdjustAgainstPayable(Boolean.TRUE.equals(request.adjustAgainstPayable()));
         sr.setCreatedAt(Instant.now());
 
         BigDecimal subtotal = BigDecimal.ZERO;
@@ -1052,6 +1062,11 @@ public class InventoryServiceImpl implements InventoryService {
         sr.setTotalAmount(subtotal.add(taxTotal).setScale(2, RoundingMode.HALF_UP));
 
         SupplierReturn saved = supplierReturnRepository.saveAndFlush(sr);
+        if (saved.isAdjustAgainstPayable()) {
+            BigDecimal offset = supplierPayablesService.applyPrnPayableOffset(tenantId, supplier, saved);
+            saved.setCreditOffsetApplied(offset);
+            saved = supplierReturnRepository.saveAndFlush(saved);
+        }
         Map<Long, CatalogDtos.MedicineItemDto> catalogMap = catalogService.getMedicinesByIds(itemIds);
         InventoryDtos.SupplierReturnDto dto = toSupplierReturnDto(saved, supplier, catalogMap, storeSettings);
 
@@ -1162,7 +1177,9 @@ public class InventoryServiceImpl implements InventoryService {
                 sr.getNotes(),
                 sr.getCreatedAt(),
                 itemDtos,
-                storeSettings
+                storeSettings,
+                sr.isAdjustAgainstPayable(),
+                sr.getCreditOffsetApplied()
         );
     }
 
@@ -1206,20 +1223,7 @@ public class InventoryServiceImpl implements InventoryService {
         );
     }
 
-    private InventoryDtos.SupplierDto toSupplierDto(Supplier s) {
-        return new InventoryDtos.SupplierDto(
-                Objects.requireNonNull(s.getId()),
-                s.getName(),
-                s.getContactPerson(),
-                s.getPhone(),
-                s.getTaxId(),
-                s.getAddress(),
-                s.isActive(),
-                s.getCreatedAt()
-        );
-    }
-
-    private InventoryDtos.PurchaseInvoiceDto toPurchaseInvoiceDto(
+    public static InventoryDtos.PurchaseInvoiceDto mapPurchaseInvoiceDto(
             PurchaseInvoice inv,
             String supplierName,
             Map<Long, CatalogDtos.MedicineItemDto> catalogMap
@@ -1258,7 +1262,14 @@ public class InventoryServiceImpl implements InventoryService {
                 inv.getTaxAmount(),
                 inv.getTotalAmount(),
                 inv.getCreatedAt(),
-                itemDtos
+                itemDtos,
+                inv.getPaymentStatus(),
+                inv.getPaymentMode(),
+                inv.getAmountPaid(),
+                inv.getBalancePayable(),
+                inv.getCreditDays(),
+                inv.getDueDate(),
+                inv.getPaymentReference()
         );
     }
 

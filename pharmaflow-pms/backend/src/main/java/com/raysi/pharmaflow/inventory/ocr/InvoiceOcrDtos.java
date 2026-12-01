@@ -230,6 +230,24 @@ public final class InvoiceOcrDtos {
             @NotBlank @Size(max = 80) String invoiceNumber,
             @NotNull LocalDate invoiceDate,
             @Nullable @Size(max = 400) String notes,
-            @NotEmpty List<@Valid CommitScannedLineRequest> items
-    ) {}
+            @NotEmpty List<@Valid CommitScannedLineRequest> items,
+            @Nullable @Size(max = 30) String paymentMode,
+            @Nullable BigDecimal amountPaid,
+            @Nullable Integer creditDays,
+            @Nullable LocalDate dueDate,
+            @Nullable @Size(max = 100) String paymentReference
+    ) {
+        public CommitScannedPurchaseRequest(
+                UUID scanId,
+                Long supplierId,
+                String createNewSupplierName,
+                String invoiceNumber,
+                LocalDate invoiceDate,
+                String notes,
+                List<CommitScannedLineRequest> items
+        ) {
+            this(scanId, supplierId, createNewSupplierName, invoiceNumber, invoiceDate, notes, items,
+                    null, null, null, null, null);
+        }
+    }
 }

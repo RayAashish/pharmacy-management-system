@@ -4,12 +4,14 @@ import com.raysi.pharmaflow.inventory.dto.InventoryDtos;
 import com.raysi.pharmaflow.inventory.ocr.InvoiceOcrDtos;
 import com.raysi.pharmaflow.inventory.ocr.PurchaseScannerService;
 import com.raysi.pharmaflow.inventory.service.InventoryService;
+import com.raysi.pharmaflow.inventory.service.SupplierPayablesService;
 
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -26,13 +28,16 @@ public class PurchaseController {
 
     private final InventoryService inventoryService;
     private final PurchaseScannerService purchaseScannerService;
+    private final SupplierPayablesService supplierPayablesService;
 
     public PurchaseController(
             InventoryService inventoryService,
-            PurchaseScannerService purchaseScannerService
+            PurchaseScannerService purchaseScannerService,
+            SupplierPayablesService supplierPayablesService
     ) {
         this.inventoryService = inventoryService;
         this.purchaseScannerService = purchaseScannerService;
+        this.supplierPayablesService = supplierPayablesService;
     }
 
     @GetMapping("/suppliers")
@@ -45,6 +50,27 @@ public class PurchaseController {
     @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
     public InventoryDtos.SupplierDto createSupplier(@Valid @RequestBody InventoryDtos.CreateSupplierRequest request) {
         return inventoryService.createSupplier(request);
+    }
+
+    @GetMapping("/suppliers/{id}/ledger")
+    public InventoryDtos.SupplierLedgerPageDto getSupplierLedger(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "0") int purchasesPage,
+            @RequestParam(defaultValue = "20") int purchasesSize,
+            @RequestParam(defaultValue = "0") int entriesPage,
+            @RequestParam(defaultValue = "30") int entriesSize
+    ) {
+        return supplierPayablesService.getSupplierLedger(id, purchasesPage, purchasesSize, entriesPage, entriesSize);
+    }
+
+    @PostMapping("/suppliers/{id}/payments")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('ADMIN', 'PHARMACIST')")
+    public InventoryDtos.RecordSupplierPaymentResponse recordSupplierPayment(
+            @PathVariable Long id,
+            @Valid @RequestBody InventoryDtos.RecordSupplierPaymentRequest request
+    ) {
+        return supplierPayablesService.recordSupplierPayment(id, request);
     }
 
     @GetMapping("/purchases")

@@ -29,6 +29,11 @@ import {
   SupplierDto,
   UnitType,
 } from '../types';
+import {
+  PurchasePaymentTermsBar,
+  addDaysIso,
+  type PurchasePaymentTermsState,
+} from './PurchasePaymentTermsBar';
 import { formatMoney, round2 } from '../utils/formatters';
 
 interface EditableScannedRow {
@@ -94,11 +99,31 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<EditableScannedRow[]>([]);
   const [latestRates, setLatestRates] = useState<Record<string, number>>({});
+  const [paymentTerms, setPaymentTerms] = useState<PurchasePaymentTermsState>(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      paymentMode: 'CREDIT',
+      amountPaid: '0.00',
+      creditDays: 30,
+      dueDate: addDaysIso(today, 30),
+      paymentReference: '',
+    };
+  });
 
   useEffect(() => {
     void pharmaApi.getScannerStatus().then(setScannerStatus).catch(() => null);
     void pharmaApi.getLatestPurchaseRates().then(setLatestRates).catch(() => ({}));
   }, []);
+
+  useEffect(() => {
+    const matchedSup = suppliers.find((s) => s.id === Number(supplierId));
+    const creditDays = matchedSup?.defaultCreditDays ?? 30;
+    setPaymentTerms((prev) => ({
+      ...prev,
+      creditDays,
+      dueDate: addDaysIso(invoiceDate, creditDays),
+    }));
+  }, [supplierId, invoiceDate, suppliers]);
 
   useEffect(() => {
     return () => {
@@ -258,6 +283,11 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
         invoiceNumber: invoiceNumber.trim(),
         invoiceDate,
         notes: notes.trim() || null,
+        paymentMode: paymentTerms.paymentMode,
+        amountPaid: Number.parseFloat(paymentTerms.amountPaid) || 0,
+        creditDays: paymentTerms.creditDays,
+        dueDate: paymentTerms.dueDate,
+        paymentReference: paymentTerms.paymentReference.trim() || undefined,
         items: rows.map((r) => ({
           existingMedicineId: r.createNewCatalogItem || r.existingMedicineId === '' ? null : Number(r.existingMedicineId),
           createNewCatalogItem: r.createNewCatalogItem || r.existingMedicineId === '',
@@ -745,6 +775,14 @@ export const AiInvoiceScannerWorkbench: React.FC<AiInvoiceScannerWorkbenchProps>
                 ))
               )}
             </div>
+
+            <PurchasePaymentTermsBar
+              value={paymentTerms}
+              onChange={setPaymentTerms}
+              invoiceDate={invoiceDate}
+              grandTotal={computedSummary.total}
+              currency={currency}
+            />
 
             <div className="px-3.5 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
               <button

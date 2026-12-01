@@ -65,6 +65,12 @@ public class SupplierReturn {
     @Column(name = "notes", nullable = false, length = 400)
     private String notes = "";
 
+    @Column(name = "adjust_against_payable", nullable = false)
+    private boolean adjustAgainstPayable = false;
+
+    @Column(name = "credit_offset_applied", nullable = false, precision = 14, scale = 2)
+    private BigDecimal creditOffsetApplied = BigDecimal.ZERO;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -105,6 +111,10 @@ public class SupplierReturn {
     public void setTotalAmount(BigDecimal totalAmount) { this.totalAmount = totalAmount; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
+    public boolean isAdjustAgainstPayable() { return adjustAgainstPayable; }
+    public void setAdjustAgainstPayable(boolean adjustAgainstPayable) { this.adjustAgainstPayable = adjustAgainstPayable; }
+    public BigDecimal getCreditOffsetApplied() { return creditOffsetApplied; }
+    public void setCreditOffsetApplied(BigDecimal creditOffsetApplied) { this.creditOffsetApplied = creditOffsetApplied; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public List<SupplierReturnItem> getItems() { return items; }

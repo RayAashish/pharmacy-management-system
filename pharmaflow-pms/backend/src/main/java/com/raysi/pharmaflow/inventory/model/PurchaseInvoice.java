@@ -58,6 +58,27 @@ public class PurchaseInvoice {
     @Column(name = "total_amount", nullable = false, precision = 12, scale = 2)
     private BigDecimal totalAmount = BigDecimal.ZERO;
 
+    @Column(name = "payment_status", nullable = false, length = 24)
+    private String paymentStatus = "UNPAID_CREDIT";
+
+    @Column(name = "payment_mode", length = 30)
+    private @Nullable String paymentMode;
+
+    @Column(name = "amount_paid", nullable = false, precision = 14, scale = 2)
+    private BigDecimal amountPaid = BigDecimal.ZERO;
+
+    @Column(name = "balance_payable", nullable = false, precision = 14, scale = 2)
+    private BigDecimal balancePayable = BigDecimal.ZERO;
+
+    @Column(name = "credit_days", nullable = false)
+    private int creditDays = 30;
+
+    @Column(name = "due_date")
+    private @Nullable LocalDate dueDate;
+
+    @Column(name = "payment_reference", length = 100)
+    private @Nullable String paymentReference;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -93,6 +114,20 @@ public class PurchaseInvoice {
     public void setTaxAmount(BigDecimal taxAmount) { this.taxAmount = taxAmount; }
     public BigDecimal getTotalAmount() { return totalAmount; }
     public void setTotalAmount(BigDecimal totalAmount) { this.totalAmount = totalAmount; }
+    public String getPaymentStatus() { return paymentStatus; }
+    public void setPaymentStatus(String paymentStatus) { this.paymentStatus = paymentStatus; }
+    public @Nullable String getPaymentMode() { return paymentMode; }
+    public void setPaymentMode(@Nullable String paymentMode) { this.paymentMode = paymentMode; }
+    public BigDecimal getAmountPaid() { return amountPaid; }
+    public void setAmountPaid(BigDecimal amountPaid) { this.amountPaid = amountPaid; }
+    public BigDecimal getBalancePayable() { return balancePayable; }
+    public void setBalancePayable(BigDecimal balancePayable) { this.balancePayable = balancePayable; }
+    public int getCreditDays() { return creditDays; }
+    public void setCreditDays(int creditDays) { this.creditDays = creditDays; }
+    public @Nullable LocalDate getDueDate() { return dueDate; }
+    public void setDueDate(@Nullable LocalDate dueDate) { this.dueDate = dueDate; }
+    public @Nullable String getPaymentReference() { return paymentReference; }
+    public void setPaymentReference(@Nullable String paymentReference) { this.paymentReference = paymentReference; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public List<PurchaseItem> getItems() { return items; }

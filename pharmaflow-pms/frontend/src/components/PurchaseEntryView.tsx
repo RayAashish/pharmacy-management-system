@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Printer, RotateCcw, Save, Sparkles, Trash2, Truck, UserPlus, X } from 'lucide-react';
+import { Plus, Printer, RotateCcw, Save, Sparkles, Trash2, Truck, UserPlus, Wallet, X } from 'lucide-react';
 import { ApiError } from '../platform/apiClient';
 import { pharmaApi } from '../services/pharmaApi';
 import { subscribeRealtime } from '../services/realtimeSync';
 import {
-  DosageForm,
-  DrugSchedule,
   InsightsExpiryRiskBatch,
   InventoryItemSummaryDto,
   MedicineItemDto,
@@ -15,12 +13,17 @@ import {
   StoreSettingsDto,
   SupplierDto,
   SupplierReturnDto,
-  UnitType,
   UserRole,
 } from '../types';
 import { AiInvoiceScannerWorkbench } from './AiInvoiceScannerWorkbench';
-import { MultiSaltInput } from './MultiSaltInput';
+import { MedicineCatalogFormFields, type MedicineFormValues } from './MedicineCatalogFormFields';
+import {
+  PurchasePaymentTermsBar,
+  addDaysIso,
+  type PurchasePaymentTermsState,
+} from './PurchasePaymentTermsBar';
 import { SupplierDebitNoteModal } from './SupplierDebitNoteModal';
+import { SupplierLedgerTab } from './SupplierLedgerTab';
 import { formatMoney, round2 } from '../utils/formatters';
 
 interface PurchaseRowDraft {
@@ -74,7 +77,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const currency = storeSettings.currencySymbol || '$';
   const canWrite = userRole === 'ADMIN' || userRole === 'PHARMACIST';
 
-  const [tab, setTab] = useState<'receive' | 'ai-scan' | 'returns'>('receive');
+  const [tab, setTab] = useState<'receive' | 'ai-scan' | 'returns' | 'ledger'>('receive');
 
   const [suppliers, setSuppliers] = useState<SupplierDto[]>([]);
   const [catalog, setCatalog] = useState<MedicineItemDto[]>([]);
@@ -90,11 +93,22 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<PurchaseRowDraft[]>(() => [createEmptyRow()]);
+  const [paymentTerms, setPaymentTerms] = useState<PurchasePaymentTermsState>(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      paymentMode: 'CREDIT',
+      amountPaid: '0.00',
+      creditDays: 30,
+      dueDate: addDaysIso(today, 30),
+      paymentReference: '',
+    };
+  });
 
   // Supplier Return (PRN) form state
   const [prnSupplierId, setPrnSupplierId] = useState<number | ''>('');
   const [prnDate, setPrnDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [prnNotes, setPrnNotes] = useState('');
+  const [prnAdjustPayable, setPrnAdjustPayable] = useState(true);
   const [prnLines, setPrnLines] = useState<SupplierReturnLineDraft[]>([]);
   const [pickerItemId, setPickerItemId] = useState<number | ''>('');
   const [pickerBatchId, setPickerBatchId] = useState<number | ''>('');
@@ -104,24 +118,26 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
   const [newSupplierContact, setNewSupplierContact] = useState('');
   const [newSupplierPhone, setNewSupplierPhone] = useState('');
   const [newSupplierTax, setNewSupplierTax] = useState('');
+  const [newSupplierCreditDays, setNewSupplierCreditDays] = useState(30);
+  const [newSupplierBankUpi, setNewSupplierBankUpi] = useState('');
 
   const [showQuickMedModal, setShowQuickMedModal] = useState(false);
   const [knownSalts, setKnownSalts] = useState<SaltComponentDto[]>([]);
   const [savingQuickMed, setSavingQuickMed] = useState(false);
-  const [quickMedForm, setQuickMedForm] = useState({
+  const [quickMedForm, setQuickMedForm] = useState<MedicineFormValues>({
     sku: '',
     barcode: '',
     brandName: '',
     manufacturer: '',
-    saltComponents: [{ saltName: '', strength: '' }] as SaltComponentDto[],
+    saltComponents: [{ saltName: '', strength: '' }],
     isSaltNotApplicable: false,
     defaultCourseDays: '',
-    dosageForm: 'TABLET' as DosageForm,
-    unitType: 'STRIP' as UnitType,
+    dosageForm: 'TABLET',
+    unitType: 'STRIP',
     unitsPerPack: 10,
     hsnOrCategoryCode: 'HSN-3004',
     taxRatePercent: 0,
-    drugSchedule: 'GENERAL' as DrugSchedule,
+    drugSchedule: 'GENERAL',
     reorderLevelBaseUnits: 20,
   });
 
@@ -226,6 +242,16 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
     return { computedRows, subtotal, taxTotal, grandTotal: round2(subtotal + taxTotal) };
   }, [rows, catalogMap]);
 
+  useEffect(() => {
+    const sup = suppliers.find((s) => s.id === Number(supplierId));
+    const creditDays = sup?.defaultCreditDays ?? 30;
+    setPaymentTerms((prev) => ({
+      ...prev,
+      creditDays,
+      dueDate: addDaysIso(invoiceDate, creditDays),
+    }));
+  }, [supplierId, invoiceDate, suppliers]);
+
   const handleSavePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite) {
@@ -251,6 +277,11 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         invoiceNumber: invoiceNumber.trim(),
         invoiceDate,
         notes: notes.trim(),
+        paymentMode: paymentTerms.paymentMode,
+        amountPaid: Number.parseFloat(paymentTerms.amountPaid) || 0,
+        creditDays: paymentTerms.creditDays,
+        dueDate: paymentTerms.dueDate,
+        paymentReference: paymentTerms.paymentReference.trim() || undefined,
         items: validItems.map((r) => ({
           itemId: Number(r.itemId),
           batchNumber: r.batchNumber.trim().toUpperCase(),
@@ -263,11 +294,12 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
       });
       setFeedback({
         kind: 'success',
-        text: `Purchase ${created.invoiceNumber} posted (${created.items.length} batches updated concurrently).`,
+        text: `Purchase ${created.invoiceNumber} posted (${created.paymentStatus || 'POSTED'} · balance payable ${formatMoney(created.balancePayable ?? 0, currency)}).`,
       });
       setInvoiceNumber('');
       setNotes('');
       setRows([createEmptyRow()]);
+      setPaymentTerms((prev) => ({ ...prev, amountPaid: '0.00', paymentMode: 'CREDIT', paymentReference: '' }));
       await loadData();
     } catch (err) {
       setFeedback({
@@ -288,6 +320,9 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         phone: newSupplierPhone.trim(),
         taxId: newSupplierTax.trim(),
         address: '',
+        defaultCreditDays: Math.max(0, newSupplierCreditDays || 30),
+        gstVatNumber: newSupplierTax.trim() || undefined,
+        bankOrUpiDetails: newSupplierBankUpi.trim() || undefined,
       });
       setSuppliers((prev) => [...prev, sup]);
       setSupplierId(sup.id);
@@ -296,6 +331,8 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
       setNewSupplierContact('');
       setNewSupplierPhone('');
       setNewSupplierTax('');
+      setNewSupplierCreditDays(30);
+      setNewSupplierBankUpi('');
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -442,6 +479,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         supplierId: Number(prnSupplierId),
         returnDate: prnDate,
         notes: prnNotes.trim(),
+        adjustAgainstPayable: prnAdjustPayable,
         items: prnLines.map((l) => ({
           batchId: l.batchId,
           quarantineLogId: l.quarantineLogId,
@@ -452,9 +490,13 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
       setPrnLines([]);
       setPrnNotes('');
       setPreviewDebitNote(created);
+      const offsetMsg =
+        created.adjustAgainstPayable && (created.creditOffsetApplied ?? 0) > 0
+          ? ` (Supplier payable reduced by ${formatMoney(created.creditOffsetApplied ?? 0, currency)})`
+          : '';
       setFeedback({
         kind: 'success',
-        text: `Issued Supplier Debit Note ${created.debitNoteNumber} (${formatMoney(created.totalAmount, currency)}).`,
+        text: `Issued Supplier Debit Note ${created.debitNoteNumber} (${formatMoney(created.totalAmount, currency)})${offsetMsg}.`,
       });
       await loadData();
     } catch (err) {
@@ -508,6 +550,16 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
               </span>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('ledger')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded cursor-pointer ${
+              tab === 'ledger' ? 'bg-[#0F766E] text-white' : 'text-[#475569] hover:bg-[#F8FAFC]'
+            }`}
+          >
+            <Wallet className="w-3.5 h-3.5" />
+            <span>Supplier Ledger &amp; Payables</span>
+          </button>
         </div>
       </div>
 
@@ -532,7 +584,15 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         </div>
       )}
 
-      {tab === 'ai-scan' ? (
+      {tab === 'ledger' ? (
+        <SupplierLedgerTab
+          suppliers={suppliers}
+          currency={currency}
+          canWrite={canWrite}
+          onRefreshAll={loadData}
+          onFeedback={setFeedback}
+        />
+      ) : tab === 'ai-scan' ? (
         <AiInvoiceScannerWorkbench
           storeSettings={storeSettings}
           suppliers={suppliers}
@@ -830,6 +890,14 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
           </table>
         </div>
 
+        <PurchasePaymentTermsBar
+          value={paymentTerms}
+          onChange={setPaymentTerms}
+          invoiceDate={invoiceDate}
+          grandTotal={summary.grandTotal}
+          currency={currency}
+        />
+
         <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
@@ -872,29 +940,56 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
               <tr className="border-b border-[#E2E8F0] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
                 <th className="py-2 px-3">Invoice #</th>
                 <th className="py-2 px-3">Supplier</th>
-                <th className="py-2 px-3">Date</th>
+                <th className="py-2 px-3">Date / Due</th>
+                <th className="py-2 px-3">Payment Status</th>
                 <th className="py-2 px-3">Terminal / Staff</th>
                 <th className="py-2 px-3 text-right">Lines</th>
-                <th className="py-2 px-3 text-right">Total</th>
+                <th className="py-2 px-3 text-right">Due / Total</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">
-              {recentInvoices.map((inv) => (
-                <tr key={inv.id} className="hover:bg-[#F8FAFC]">
-                  <td className="py-2 px-3 font-mono-num font-semibold text-[#0F172A]">
-                    {inv.invoiceNumber}
-                  </td>
-                  <td className="py-2 px-3 text-[#334155]">{inv.supplierName}</td>
-                  <td className="py-2 px-3 font-mono-num text-[#475569]">{inv.invoiceDate}</td>
-                  <td className="py-2 px-3 font-mono-num text-[#64748B]">
-                    {inv.terminalCode} · {inv.enteredByUsername}
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono-num">{inv.items.length}</td>
-                  <td className="py-2 px-3 text-right font-mono-num font-semibold text-[#0F766E]">
-                    {formatMoney(inv.totalAmount, currency)}
-                  </td>
-                </tr>
-              ))}
+              {recentInvoices.map((inv) => {
+                const due = inv.balancePayable ?? 0;
+                return (
+                  <tr key={inv.id} className="hover:bg-[#F8FAFC]">
+                    <td className="py-2 px-3 font-mono-num font-semibold text-[#0F172A]">
+                      {inv.invoiceNumber}
+                    </td>
+                    <td className="py-2 px-3 text-[#334155]">{inv.supplierName}</td>
+                    <td className="py-2 px-3 font-mono-num text-[#475569]">
+                      {inv.invoiceDate}
+                      {inv.dueDate && (
+                        <span className="block text-[10px] text-[#64748B]">Due {inv.dueDate}</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                          inv.paymentStatus === 'PAID'
+                            ? 'bg-[#DCFCE7] text-[#15803D]'
+                            : inv.paymentStatus === 'PARTIAL_CREDIT'
+                              ? 'bg-[#FEF3C7] text-[#B45309]'
+                              : 'bg-[#FEE2E2] text-[#B91C1C]'
+                        }`}
+                      >
+                        {inv.paymentStatus || 'PAID'}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 font-mono-num text-[#64748B]">
+                      {inv.terminalCode} · {inv.enteredByUsername}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono-num">{inv.items.length}</td>
+                    <td className="py-2 px-3 text-right font-mono-num font-semibold text-[#0F766E]">
+                      {due > 0 && (
+                        <span className="block text-[10px] text-[#B91C1C]">
+                          Due {formatMoney(due, currency)}
+                        </span>
+                      )}
+                      {formatMoney(inv.totalAmount, currency)}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1150,9 +1245,20 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
                   </table>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-[#E2E8F0]">
-                  <div className="text-xs text-[#64748B]">
-                    Selected lines: <span className="font-mono-num font-semibold text-[#0F172A]">{prnLines.length}</span>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2E8F0]">
+                  <div className="space-y-1">
+                    <div className="text-xs text-[#64748B]">
+                      Selected lines: <span className="font-mono-num font-semibold text-[#0F172A]">{prnLines.length}</span>
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prnAdjustPayable}
+                        onChange={(e) => setPrnAdjustPayable(e.target.checked)}
+                        className="rounded border-[#CBD5E1]"
+                      />
+                      <span>Adjust / Deduct from Supplier Payable Balance</span>
+                    </label>
                   </div>
                   <button
                     type="submit"
@@ -1277,13 +1383,35 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
                   />
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">Tax / GST / VAT ID</label>
+                  <input
+                    type="text"
+                    value={newSupplierTax}
+                    onChange={(e) => setNewSupplierTax(e.target.value)}
+                    className="w-full px-3 py-1.5 text-sm font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">Default Credit Terms (Days)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newSupplierCreditDays}
+                    onChange={(e) => setNewSupplierCreditDays(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-1.5 text-sm font-mono-num border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
               <div>
-                <label className="block text-xs font-medium text-[#334155] mb-1">Tax ID</label>
+                <label className="block text-xs font-medium text-[#334155] mb-1">Bank / UPI Settlement Details</label>
                 <input
                   type="text"
-                  value={newSupplierTax}
-                  onChange={(e) => setNewSupplierTax(e.target.value)}
-                  className="w-full px-3 py-1.5 text-sm font-mono-num border border-[#CBD5E1] rounded"
+                  value={newSupplierBankUpi}
+                  onChange={(e) => setNewSupplierBankUpi(e.target.value)}
+                  placeholder="Optional A/C #, IFSC or UPI ID"
+                  className="w-full px-3 py-1.5 text-sm border border-[#CBD5E1] rounded"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -1306,7 +1434,7 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
         </div>
       )}
 
-      {/* Quick Create Medicine Modal with Multi-Salt Builder */}
+      {/* Quick Create Medicine Modal with Smart SKU, USB Barcode & HSN */}
       {showQuickMedModal && (
         <div className="fixed inset-0 z-50 bg-[#0F172A]/40 flex items-center justify-center p-4">
           <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-xl overflow-hidden shadow-lg max-h-[92vh] overflow-y-auto">
@@ -1323,170 +1451,15 @@ export const PurchaseEntryView: React.FC<PurchaseEntryViewProps> = ({
               </button>
             </div>
             <form onSubmit={handleCreateQuickMedicine} className="p-4 space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">SKU Code *</label>
-                  <input
-                    type="text"
-                    required
-                    value={quickMedForm.sku}
-                    onChange={(e) => setQuickMedForm({ ...quickMedForm, sku: e.target.value })}
-                    placeholder="e.g. AMOX-625"
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Barcode</label>
-                  <input
-                    type="text"
-                    value={quickMedForm.barcode}
-                    onChange={(e) => setQuickMedForm({ ...quickMedForm, barcode: e.target.value })}
-                    placeholder="Optional EAN-13"
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Brand Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={quickMedForm.brandName}
-                    onChange={(e) =>
-                      setQuickMedForm({ ...quickMedForm, brandName: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Manufacturer *</label>
-                  <input
-                    type="text"
-                    required
-                    value={quickMedForm.manufacturer}
-                    onChange={(e) =>
-                      setQuickMedForm({ ...quickMedForm, manufacturer: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-
-              <MultiSaltInput
-                saltComponents={quickMedForm.saltComponents}
-                isNotApplicable={quickMedForm.isSaltNotApplicable}
-                suggestions={knownSalts}
-                onChange={(nextComponents, nextNotApplicable) =>
-                  setQuickMedForm({
-                    ...quickMedForm,
-                    saltComponents: nextComponents,
-                    isSaltNotApplicable: nextNotApplicable,
-                  })
-                }
+              <MedicineCatalogFormFields
+                key="QUICK-NEW"
+                value={quickMedForm}
+                onChange={setQuickMedForm}
+                knownSalts={knownSalts}
+                isNewItem
+                compact
+                saltListId="quickmed-salts-datalist"
               />
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Dosage Form</label>
-                  <select
-                    value={quickMedForm.dosageForm}
-                    onChange={(e) =>
-                      setQuickMedForm({ ...quickMedForm, dosageForm: e.target.value as DosageForm })
-                    }
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="TABLET">Tablet</option>
-                    <option value="CAPSULE">Capsule</option>
-                    <option value="SYRUP">Syrup</option>
-                    <option value="INJECTION">Injection</option>
-                    <option value="SURGICAL">Surgical</option>
-                    <option value="OTC">OTC</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Pack Type</label>
-                  <select
-                    value={quickMedForm.unitType}
-                    onChange={(e) =>
-                      setQuickMedForm({ ...quickMedForm, unitType: e.target.value as UnitType })
-                    }
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="STRIP">Strip</option>
-                    <option value="BOTTLE">Bottle</option>
-                    <option value="BOX">Box</option>
-                    <option value="PIECE">Piece</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Units / Pack *</label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={quickMedForm.unitsPerPack}
-                    onChange={(e) =>
-                      setQuickMedForm({
-                        ...quickMedForm,
-                        unitsPerPack: Math.max(1, Number.parseInt(e.target.value, 10) || 1),
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Drug Schedule</label>
-                  <select
-                    value={quickMedForm.drugSchedule}
-                    onChange={(e) =>
-                      setQuickMedForm({
-                        ...quickMedForm,
-                        drugSchedule: e.target.value as DrugSchedule,
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="GENERAL">General</option>
-                    <option value="CONTROLLED_PSYCHOTROPIC">Controlled Psychotropic</option>
-                    <option value="CONTROLLED_NARCOTIC">Controlled Narcotic</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Tax Rate %</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={quickMedForm.taxRatePercent}
-                    onChange={(e) =>
-                      setQuickMedForm({
-                        ...quickMedForm,
-                        taxRatePercent: Number.parseFloat(e.target.value) || 0,
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Default Course Days</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={365}
-                    placeholder="e.g. 30"
-                    value={quickMedForm.defaultCourseDays}
-                    onChange={(e) =>
-                      setQuickMedForm({ ...quickMedForm, defaultCourseDays: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

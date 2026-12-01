@@ -51,7 +51,9 @@ import {
   StockFilter,
   StoreSettingsDto,
   SupplierDto,
+  SupplierLedgerPageDto,
   SupplierReturnDto,
+  RecordSupplierPaymentResponse,
   TerminalDto,
   TerminalType,
   UnitType,
@@ -213,6 +215,10 @@ export const pharmaApi = {
   updateMedicine: (id: number, payload: UpsertMedicineRequest) =>
     apiClient.put<MedicineItemDto>(`/api/v1/catalog/${id}`, payload),
   listCatalogSalts: () => apiClient.get<SaltComponentDto[]>('/api/v1/catalog/salts'),
+  suggestMedicineSku: (brandName?: string) =>
+    apiClient.get<{ sku: string }>(
+      `/api/v1/catalog/suggest-sku${brandName ? `?brandName=${encodeURIComponent(brandName)}` : ''}`
+    ),
 
   // Inventory & Purchases
   searchPosItems: (q?: string) =>
@@ -260,7 +266,30 @@ export const pharmaApi = {
     phone: string;
     taxId: string;
     address: string;
+    defaultCreditDays?: number;
+    gstVatNumber?: string;
+    bankOrUpiDetails?: string;
   }) => apiClient.post<SupplierDto>('/api/v1/suppliers', payload),
+  getSupplierLedger: (
+    supplierId: number,
+    purchasesPage = 0,
+    purchasesSize = 20,
+    entriesPage = 0,
+    entriesSize = 30
+  ) =>
+    apiClient.get<SupplierLedgerPageDto>(
+      `/api/v1/suppliers/${supplierId}/ledger?purchasesPage=${purchasesPage}&purchasesSize=${purchasesSize}&entriesPage=${entriesPage}&entriesSize=${entriesSize}`
+    ),
+  recordSupplierPayment: (
+    supplierId: number,
+    payload: {
+      amount: number;
+      paymentMode: 'CASH' | 'BANK_TRANSFER' | 'CHEQUE' | 'UPI_ONLINE';
+      referenceNumber?: string | null;
+      notes?: string | null;
+      targetPurchaseId?: number | null;
+    }
+  ) => apiClient.post<RecordSupplierPaymentResponse>(`/api/v1/suppliers/${supplierId}/payments`, payload),
 
   listPurchases: () => apiClient.get<PurchaseInvoiceDto[]>('/api/v1/purchases'),
   recordPurchase: (payload: {
@@ -268,6 +297,11 @@ export const pharmaApi = {
     invoiceNumber: string;
     invoiceDate: string;
     notes: string;
+    paymentMode?: string;
+    amountPaid?: number;
+    creditDays?: number;
+    dueDate?: string;
+    paymentReference?: string;
     items: Array<{
       itemId: number;
       batchNumber: string;
@@ -284,6 +318,7 @@ export const pharmaApi = {
     supplierId: number;
     returnDate: string;
     notes?: string;
+    adjustAgainstPayable?: boolean;
     items: Array<{
       batchId: number;
       quarantineLogId?: number | null;
@@ -306,6 +341,11 @@ export const pharmaApi = {
     invoiceNumber: string;
     invoiceDate: string;
     notes?: string | null;
+    paymentMode?: string;
+    amountPaid?: number;
+    creditDays?: number;
+    dueDate?: string;
+    paymentReference?: string;
     items: Array<{
       existingMedicineId?: number | null;
       createNewCatalogItem: boolean;

@@ -19,6 +19,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.UUID;
 
 public final class InventoryDtos {
 
@@ -32,16 +33,49 @@ public final class InventoryDtos {
             String taxId,
             String address,
             boolean active,
-            Instant createdAt
-    ) {}
+            Instant createdAt,
+            BigDecimal payableBalance,
+            int defaultCreditDays,
+            @Nullable String gstVatNumber,
+            @Nullable String bankOrUpiDetails,
+            BigDecimal overdueAmount,
+            long invoiceCount
+    ) {
+        public SupplierDto(
+                Long id,
+                String name,
+                String contactPerson,
+                String phone,
+                String taxId,
+                String address,
+                boolean active,
+                Instant createdAt
+        ) {
+            this(id, name, contactPerson, phone, taxId, address, active, createdAt,
+                    BigDecimal.ZERO, 30, null, null, BigDecimal.ZERO, 0L);
+        }
+    }
 
     public record CreateSupplierRequest(
             @NotBlank @Size(max = 160) String name,
             @Size(max = 120) String contactPerson,
             @Size(max = 60) String phone,
             @Size(max = 80) String taxId,
-            @Size(max = 250) String address
-    ) {}
+            @Size(max = 250) String address,
+            @Nullable Integer defaultCreditDays,
+            @Nullable @Size(max = 60) String gstVatNumber,
+            @Nullable @Size(max = 255) String bankOrUpiDetails
+    ) {
+        public CreateSupplierRequest(
+                String name,
+                String contactPerson,
+                String phone,
+                String taxId,
+                String address
+        ) {
+            this(name, contactPerson, phone, taxId, address, null, null, null);
+        }
+    }
 
     public record StockBatchDto(
             Long id,
@@ -133,8 +167,24 @@ public final class InventoryDtos {
             @NotBlank @Size(max = 80) String invoiceNumber,
             @NotNull LocalDate invoiceDate,
             @Size(max = 400) String notes,
-            @NotEmpty List<@Valid CreatePurchaseLineRequest> items
-    ) {}
+            @NotEmpty List<@Valid CreatePurchaseLineRequest> items,
+            @Nullable @Size(max = 30) String paymentMode,
+            @Nullable @DecimalMin("0.00") BigDecimal amountPaid,
+            @Nullable Integer creditDays,
+            @Nullable LocalDate dueDate,
+            @Nullable @Size(max = 100) String paymentReference
+    ) {
+        public CreatePurchaseInvoiceRequest(
+                Long supplierId,
+                String invoiceNumber,
+                LocalDate invoiceDate,
+                String notes,
+                List<CreatePurchaseLineRequest> items
+        ) {
+            this(supplierId, invoiceNumber, invoiceDate, notes, items,
+                    null, null, null, null, null);
+        }
+    }
 
     public record PurchaseItemDto(
             Long id,
@@ -167,8 +217,35 @@ public final class InventoryDtos {
             BigDecimal taxAmount,
             BigDecimal totalAmount,
             Instant createdAt,
-            List<PurchaseItemDto> items
-    ) {}
+            List<PurchaseItemDto> items,
+            String paymentStatus,
+            @Nullable String paymentMode,
+            BigDecimal amountPaid,
+            BigDecimal balancePayable,
+            int creditDays,
+            @Nullable LocalDate dueDate,
+            @Nullable String paymentReference
+    ) {
+        public PurchaseInvoiceDto(
+                Long id,
+                Long supplierId,
+                String supplierName,
+                String invoiceNumber,
+                LocalDate invoiceDate,
+                String terminalCode,
+                String enteredByUsername,
+                String notes,
+                BigDecimal subtotal,
+                BigDecimal taxAmount,
+                BigDecimal totalAmount,
+                Instant createdAt,
+                List<PurchaseItemDto> items
+        ) {
+            this(id, supplierId, supplierName, invoiceNumber, invoiceDate, terminalCode, enteredByUsername,
+                    notes, subtotal, taxAmount, totalAmount, createdAt, items,
+                    "UNPAID_CREDIT", "CREDIT", BigDecimal.ZERO, totalAmount, 30, null, null);
+        }
+    }
 
     public record StockAdjustmentRequest(
             @NotNull Long batchId,
@@ -241,8 +318,18 @@ public final class InventoryDtos {
             @NotNull Long supplierId,
             @NotNull LocalDate returnDate,
             @Nullable @Size(max = 400) String notes,
-            @NotEmpty List<@Valid CreateSupplierReturnLineRequest> items
-    ) {}
+            @NotEmpty List<@Valid CreateSupplierReturnLineRequest> items,
+            @Nullable Boolean adjustAgainstPayable
+    ) {
+        public CreateSupplierReturnRequest(
+                Long supplierId,
+                LocalDate returnDate,
+                String notes,
+                List<CreateSupplierReturnLineRequest> items
+        ) {
+            this(supplierId, returnDate, notes, items, Boolean.FALSE);
+        }
+    }
 
     public record SupplierReturnItemDto(
             Long id,
@@ -280,6 +367,75 @@ public final class InventoryDtos {
             String notes,
             Instant createdAt,
             List<SupplierReturnItemDto> items,
-            TenantDtos.StoreSettingsDto storeSettings
+            TenantDtos.StoreSettingsDto storeSettings,
+            boolean adjustAgainstPayable,
+            BigDecimal creditOffsetApplied
+    ) {
+        public SupplierReturnDto(
+                Long id,
+                String debitNoteNumber,
+                Long supplierId,
+                String supplierName,
+                String supplierTaxId,
+                String supplierPhone,
+                Long terminalId,
+                String terminalCode,
+                String terminalDisplayName,
+                String createdBy,
+                LocalDate returnDate,
+                BigDecimal subtotal,
+                BigDecimal taxAmount,
+                BigDecimal totalAmount,
+                String notes,
+                Instant createdAt,
+                List<SupplierReturnItemDto> items,
+                TenantDtos.StoreSettingsDto storeSettings
+        ) {
+            this(id, debitNoteNumber, supplierId, supplierName, supplierTaxId, supplierPhone,
+                    terminalId, terminalCode, terminalDisplayName, createdBy, returnDate,
+                    subtotal, taxAmount, totalAmount, notes, createdAt, items, storeSettings,
+                    false, BigDecimal.ZERO);
+        }
+    }
+
+    public record RecordSupplierPaymentRequest(
+            @NotNull @DecimalMin("0.01") BigDecimal amount,
+            @NotBlank @Size(max = 30) String paymentMode,
+            @Nullable @Size(max = 100) String referenceNumber,
+            @Nullable @Size(max = 400) String notes,
+            @Nullable Long targetPurchaseId
+    ) {}
+
+    public record SupplierLedgerEntryDto(
+            UUID id,
+            Long supplierId,
+            @Nullable Long purchaseInvoiceId,
+            @Nullable Long supplierReturnId,
+            String entryType,
+            String referenceNumber,
+            @Nullable String paymentMode,
+            BigDecimal amount,
+            BigDecimal runningPayableBalance,
+            @Nullable String notes,
+            String recordedByUsername,
+            Instant createdAt
+    ) {}
+
+    public record SupplierLedgerPageDto(
+            SupplierDto supplier,
+            List<PurchaseInvoiceDto> purchases,
+            int purchasesPage,
+            int purchasesTotalPages,
+            long purchasesTotalElements,
+            List<SupplierLedgerEntryDto> entries,
+            int entriesPage,
+            int entriesTotalPages,
+            long entriesTotalElements
+    ) {}
+
+    public record RecordSupplierPaymentResponse(
+            SupplierDto supplier,
+            SupplierLedgerEntryDto ledgerEntry,
+            List<Long> settledPurchaseIds
     ) {}
 }

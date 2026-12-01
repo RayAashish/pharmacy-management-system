@@ -18,18 +18,16 @@ import { subscribeRealtime } from '../services/realtimeSync';
 import {
   AdjustmentType,
   DosageForm,
-  DrugSchedule,
   InventoryItemSummaryDto,
   MedicineItemDto,
   SaltComponentDto,
   StockBatchDto,
   StockFilter,
   StoreSettingsDto,
-  UnitType,
   UserRole,
 } from '../types';
 import { DistributorWhatsappModal, WhatsappOrderLine } from './DistributorWhatsappModal';
-import { MultiSaltInput } from './MultiSaltInput';
+import { MedicineCatalogFormFields, type MedicineFormValues } from './MedicineCatalogFormFields';
 import { formatMoney, formatScheduleBadge } from '../utils/formatters';
 
 interface InventoryViewProps {
@@ -64,21 +62,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
   // Add/Edit Medicine Modal
   const [medModalItem, setMedModalItem] = useState<MedicineItemDto | 'NEW' | null>(null);
   const [knownSalts, setKnownSalts] = useState<SaltComponentDto[]>([]);
-  const [medForm, setMedForm] = useState({
+  const [medForm, setMedForm] = useState<MedicineFormValues>({
     sku: '',
     barcode: '',
     brandName: '',
-    genericSalt: '',
-    saltComponents: [{ saltName: '', strength: '' }] as SaltComponentDto[],
+    saltComponents: [{ saltName: '', strength: '' }],
     isSaltNotApplicable: false,
     defaultCourseDays: '',
     manufacturer: '',
-    dosageForm: 'TABLET' as DosageForm,
-    unitType: 'STRIP' as UnitType,
+    dosageForm: 'TABLET',
+    unitType: 'STRIP',
     unitsPerPack: 10,
     hsnOrCategoryCode: 'HSN-3004',
     taxRatePercent: 0,
-    drugSchedule: 'GENERAL' as DrugSchedule,
+    drugSchedule: 'GENERAL',
     reorderLevelBaseUnits: 20,
     active: true,
   });
@@ -187,7 +184,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
         sku: '',
         barcode: '',
         brandName: '',
-        genericSalt: '',
         saltComponents: [{ saltName: '', strength: '' }],
         isSaltNotApplicable: false,
         defaultCourseDays: '',
@@ -214,7 +210,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
         sku: target.sku,
         barcode: target.barcode ?? '',
         brandName: target.brandName,
-        genericSalt: target.genericSalt,
         saltComponents: initialSalts,
         isSaltNotApplicable: isNa,
         defaultCourseDays: target.defaultCourseDays != null ? String(target.defaultCourseDays) : '',
@@ -271,7 +266,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
         taxRatePercent: medForm.taxRatePercent,
         drugSchedule: medForm.drugSchedule,
         reorderLevelBaseUnits: medForm.reorderLevelBaseUnits,
-        active: medForm.active,
+        active: medForm.active !== false,
       };
       if (medModalItem === 'NEW') {
         await pharmaApi.createMedicine(payload);
@@ -753,202 +748,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ storeSettings, use
               </button>
             </div>
             <form onSubmit={handleSaveMedicine} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">SKU *</label>
-                  <input
-                    type="text"
-                    required
-                    value={medForm.sku}
-                    onChange={(e) => setMedForm({ ...medForm, sku: e.target.value })}
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Barcode</label>
-                  <input
-                    type="text"
-                    value={medForm.barcode}
-                    onChange={(e) => setMedForm({ ...medForm, barcode: e.target.value })}
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Brand Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={medForm.brandName}
-                    onChange={(e) => setMedForm({ ...medForm, brandName: e.target.value })}
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Manufacturer *</label>
-                  <input
-                    type="text"
-                    required
-                    value={medForm.manufacturer}
-                    onChange={(e) => setMedForm({ ...medForm, manufacturer: e.target.value })}
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <MultiSaltInput
-                  saltComponents={medForm.saltComponents}
-                  isNotApplicable={medForm.isSaltNotApplicable}
-                  suggestions={knownSalts}
-                  onChange={(nextComponents, nextNotApplicable) =>
-                    setMedForm({
-                      ...medForm,
-                      saltComponents: nextComponents,
-                      isSaltNotApplicable: nextNotApplicable,
-                      genericSalt: nextNotApplicable
-                        ? 'N/A'
-                        : nextComponents
-                            .filter((s) => s.saltName.trim().length > 0)
-                            .map((s) =>
-                              s.strength.trim() ? `${s.saltName.trim()} ${s.strength.trim()}` : s.saltName.trim()
-                            )
-                            .join(' + '),
-                    })
-                  }
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Dosage Form</label>
-                  <select
-                    value={medForm.dosageForm}
-                    onChange={(e) =>
-                      setMedForm({ ...medForm, dosageForm: e.target.value as DosageForm })
-                    }
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="TABLET">Tablet</option>
-                    <option value="CAPSULE">Capsule</option>
-                    <option value="SYRUP">Syrup</option>
-                    <option value="INJECTION">Injection</option>
-                    <option value="SURGICAL">Surgical</option>
-                    <option value="OTC">OTC</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Pack Type</label>
-                  <select
-                    value={medForm.unitType}
-                    onChange={(e) =>
-                      setMedForm({ ...medForm, unitType: e.target.value as UnitType })
-                    }
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="STRIP">Strip</option>
-                    <option value="BOTTLE">Bottle</option>
-                    <option value="BOX">Box</option>
-                    <option value="PIECE">Piece</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Units / Pack *</label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={medForm.unitsPerPack}
-                    onChange={(e) =>
-                      setMedForm({
-                        ...medForm,
-                        unitsPerPack: Math.max(1, Number.parseInt(e.target.value, 10) || 1),
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Drug Schedule</label>
-                  <select
-                    value={medForm.drugSchedule}
-                    onChange={(e) =>
-                      setMedForm({ ...medForm, drugSchedule: e.target.value as DrugSchedule })
-                    }
-                    className="w-full px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white"
-                  >
-                    <option value="GENERAL">General</option>
-                    <option value="CONTROLLED_PSYCHOTROPIC">Controlled Psychotropic</option>
-                    <option value="CONTROLLED_NARCOTIC">Controlled Narcotic</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Tax Rate %</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={medForm.taxRatePercent}
-                    onChange={(e) =>
-                      setMedForm({
-                        ...medForm,
-                        taxRatePercent: Number.parseFloat(e.target.value) || 0,
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">Reorder Level (Units)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={medForm.reorderLevelBaseUnits}
-                    onChange={(e) =>
-                      setMedForm({
-                        ...medForm,
-                        reorderLevelBaseUnits: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                      })
-                    }
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">
-                    Default Course Days (Optional, Chronic Refills)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={365}
-                    placeholder="e.g. 30 for BP / Diabetes"
-                    value={medForm.defaultCourseDays}
-                    onChange={(e) =>
-                      setMedForm({ ...medForm, defaultCourseDays: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#334155] mb-1">HSN / Category Code</label>
-                  <input
-                    type="text"
-                    value={medForm.hsnOrCategoryCode}
-                    onChange={(e) =>
-                      setMedForm({ ...medForm, hsnOrCategoryCode: e.target.value })
-                    }
-                    className="w-full px-2.5 py-1.5 font-mono-num border border-[#CBD5E1] rounded"
-                  />
-                </div>
-              </div>
+              <MedicineCatalogFormFields
+                key={medModalItem === 'NEW' ? 'NEW' : `EDIT-${medModalItem.id}`}
+                value={medForm}
+                onChange={setMedForm}
+                knownSalts={knownSalts}
+                isNewItem={medModalItem === 'NEW'}
+                showActiveToggle={medModalItem !== 'NEW'}
+                saltListId="inventory-salts-datalist"
+              />
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

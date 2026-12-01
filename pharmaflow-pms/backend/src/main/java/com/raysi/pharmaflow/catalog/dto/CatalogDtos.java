@@ -70,7 +70,7 @@ public final class CatalogDtos {
     }
 
     public record UpsertMedicineRequest(
-            @NotBlank @Size(max = 40) String sku,
+            @Nullable @Size(max = 40) String sku,
             @Nullable @Size(max = 64) String barcode,
             @NotBlank @Size(max = 160) String brandName,
             @Nullable @Size(max = 200) String genericSalt,

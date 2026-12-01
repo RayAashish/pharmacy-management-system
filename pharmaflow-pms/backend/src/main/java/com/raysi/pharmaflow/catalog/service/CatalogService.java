@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 public interface CatalogService {
 
@@ -31,6 +32,10 @@ public interface CatalogService {
     List<CatalogDtos.MedicineItemDto> findEquivalentMedicines(Long itemId);
 
     List<CatalogDtos.SaltComponentDto> listDistinctSalts();
+
+    String suggestSku(@Nullable String brandName);
+
+    String generateUniqueSku(UUID tenantId, @Nullable String brandName);
 
     CatalogDtos.MedicineItemDto createMedicine(CatalogDtos.UpsertMedicineRequest request);
 

@@ -144,6 +144,51 @@ public final class InsightsDtos {
             List<SmartReorderItemDto> smartReorderItems,
             List<SupplierRateHikeDto> rateHikeAlerts,
             List<StaffLeakageRowDto> staffLeakage,
-            int refillsDueCount
-    ) {}
+            int refillsDueCount,
+            BigDecimal totalDistributorPayables,
+            BigDecimal payablesDueNext7Days,
+            BigDecimal totalCustomerReceivables
+    ) {
+        public InsightsOverviewDto(
+                LocalDate fromDate,
+                LocalDate toDate,
+                String rangePreset,
+                BigDecimal grossRevenue,
+                BigDecimal netRevenueExTax,
+                BigDecimal totalCogs,
+                BigDecimal grossProfit,
+                BigDecimal overallMarginPercent,
+                BigDecimal cashSalesNet,
+                BigDecimal cardSalesNet,
+                BigDecimal qrDigitalSalesNet,
+                BigDecimal creditIssued,
+                BigDecimal khataCashCollected,
+                BigDecimal khataDigitalCollected,
+                BigDecimal totalRefunds,
+                BigDecimal cashRefunds,
+                BigDecimal digitalRefunds,
+                BigDecimal netCashInHand,
+                BigDecimal bankDigitalSettlement,
+                List<PaymentBreakdownRowDto> paymentBreakdown,
+                List<DailyProfitTrendPointDto> dailyTrend,
+                List<PeakHourBucketDto> peakHours,
+                List<MarginOpportunityDto> highMarginOpportunities,
+                List<ExpiryRiskBucketDto> expiryBuckets,
+                BigDecimal totalCapitalAtExpiryRisk,
+                List<ExpiryRiskBatchDto> topExpiringBatches,
+                List<DeadStockItemDto> deadStockItems,
+                List<SmartReorderItemDto> smartReorderItems,
+                List<SupplierRateHikeDto> rateHikeAlerts,
+                List<StaffLeakageRowDto> staffLeakage,
+                int refillsDueCount
+        ) {
+            this(fromDate, toDate, rangePreset, grossRevenue, netRevenueExTax, totalCogs, grossProfit,
+                    overallMarginPercent, cashSalesNet, cardSalesNet, qrDigitalSalesNet, creditIssued,
+                    khataCashCollected, khataDigitalCollected, totalRefunds, cashRefunds, digitalRefunds,
+                    netCashInHand, bankDigitalSettlement, paymentBreakdown, dailyTrend, peakHours,
+                    highMarginOpportunities, expiryBuckets, totalCapitalAtExpiryRisk, topExpiringBatches,
+                    deadStockItems, smartReorderItems, rateHikeAlerts, staffLeakage, refillsDueCount,
+                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        }
+    }
 }

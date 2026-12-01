@@ -105,7 +105,7 @@ public class TenantRealtimeEventHub {
             topics.addAll(List.of("INVENTORY", "POS", "PURCHASES"));
             eventType = "STOCK_UPDATED";
         }
-        if (r.contains("PURCHASE") || r.contains("CATALOG")) {
+        if (r.contains("PURCHASE") || r.contains("CATALOG") || r.contains("SUPPLIER")) {
             topics.addAll(List.of("INVENTORY", "POS", "PURCHASES"));
             if ("TENANT_DATA_UPDATED".equals(eventType)) {
                 eventType = "PURCHASE_RECEIVED";
@@ -143,7 +143,7 @@ public class TenantRealtimeEventHub {
         }
         List<String> topics = switch (event.actionType()) {
             case BILL_FINALIZED, BILL_VOIDED -> List.of("POS", "SALES", "INVENTORY", "SHIFTS", "CUSTOMERS", "PLATFORM");
-            case PURCHASE_ADDED, AI_INVOICE_COMMITTED -> List.of("PURCHASES", "INVENTORY", "POS");
+            case PURCHASE_ADDED, AI_INVOICE_COMMITTED, SUPPLIER_PAYMENT_RECORDED -> List.of("PURCHASES", "INVENTORY", "POS");
             case STOCK_ADJUSTED, QUARANTINE_LOGGED -> List.of("INVENTORY", "POS", "PURCHASES");
             case SALES_RETURN -> List.of("SALES", "INVENTORY", "POS", "CUSTOMERS", "SHIFTS");
             case SUPPLIER_RETURN -> List.of("PURCHASES", "INVENTORY", "POS");
@@ -161,7 +161,7 @@ public class TenantRealtimeEventHub {
         String eventType = switch (event.actionType()) {
             case BILL_FINALIZED -> "INVOICE_FINALIZED";
             case BILL_VOIDED, STOCK_ADJUSTED, QUARANTINE_LOGGED, SUPPLIER_RETURN -> "STOCK_UPDATED";
-            case PURCHASE_ADDED, AI_INVOICE_COMMITTED -> "PURCHASE_RECEIVED";
+            case PURCHASE_ADDED, AI_INVOICE_COMMITTED, SUPPLIER_PAYMENT_RECORDED -> "PURCHASE_RECEIVED";
             case SALES_RETURN -> "SALES_RETURN_CREATED";
             case CUSTOMER_CREDIT_REPAYMENT, CUSTOMER_UPDATED, CUSTOMER_SOFT_DELETED,
                  CUSTOMER_RESTORED, REFILL_REMINDER_LOGGED -> "KHATA_UPDATED";

@@ -26,6 +26,7 @@ export type AuditActionType =
   | 'SALES_RETURN'
   | 'QUARANTINE_LOGGED'
   | 'SUPPLIER_RETURN'
+  | 'SUPPLIER_PAYMENT_RECORDED'
   | 'CUSTOMER_CREDIT_REPAYMENT'
   | 'CUSTOMER_UPDATED'
   | 'CUSTOMER_SOFT_DELETED'
@@ -315,6 +316,12 @@ export interface SupplierDto {
   address: string;
   active: boolean;
   createdAt: string;
+  payableBalance?: number;
+  defaultCreditDays?: number;
+  gstVatNumber?: string | null;
+  bankOrUpiDetails?: string | null;
+  overdueAmount?: number;
+  invoiceCount?: number;
 }
 
 export interface PurchaseItemDto {
@@ -349,6 +356,46 @@ export interface PurchaseInvoiceDto {
   totalAmount: number;
   createdAt: string;
   items: PurchaseItemDto[];
+  paymentStatus?: 'PAID' | 'PARTIAL_CREDIT' | 'UNPAID_CREDIT' | string;
+  paymentMode?: string | null;
+  amountPaid?: number;
+  balancePayable?: number;
+  creditDays?: number;
+  dueDate?: string | null;
+  paymentReference?: string | null;
+}
+
+export interface SupplierLedgerEntryDto {
+  id: string;
+  supplierId: number;
+  purchaseInvoiceId: number | null;
+  supplierReturnId: number | null;
+  entryType: 'PURCHASE_CREDIT_DEBIT' | 'SUPPLIER_PAYMENT' | 'PRN_RETURN_CREDIT' | 'ADJUSTMENT' | string;
+  referenceNumber: string;
+  paymentMode: string | null;
+  amount: number;
+  runningPayableBalance: number;
+  notes: string | null;
+  recordedByUsername: string;
+  createdAt: string;
+}
+
+export interface SupplierLedgerPageDto {
+  supplier: SupplierDto;
+  purchases: PurchaseInvoiceDto[];
+  purchasesPage: number;
+  purchasesTotalPages: number;
+  purchasesTotalElements: number;
+  entries: SupplierLedgerEntryDto[];
+  entriesPage: number;
+  entriesTotalPages: number;
+  entriesTotalElements: number;
+}
+
+export interface RecordSupplierPaymentResponse {
+  supplier: SupplierDto;
+  ledgerEntry: SupplierLedgerEntryDto;
+  settledPurchaseIds: number[];
 }
 
 export interface StockAdjustmentDto {
@@ -799,6 +846,8 @@ export interface SupplierReturnDto {
   createdAt: string;
   items: SupplierReturnItemDto[];
   storeSettings: StoreSettingsDto;
+  adjustAgainstPayable?: boolean;
+  creditOffsetApplied?: number;
 }
 
 export interface CounterShiftDto {
@@ -1082,6 +1131,9 @@ export interface InsightsOverviewDto {
   rateHikeAlerts: InsightsSupplierRateHike[];
   staffLeakage: InsightsStaffLeakageRow[];
   refillsDueCount: number;
+  totalDistributorPayables?: number;
+  payablesDueNext7Days?: number;
+  totalCustomerReceivables?: number;
 }
 
 export interface ReplayItemResult {

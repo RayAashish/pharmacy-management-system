@@ -160,10 +160,36 @@ public class CatalogServiceImpl implements CatalogService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public String suggestSku(@Nullable String brandName) {
+        return generateUniqueSku(SecurityUtils.currentTenantId(), brandName);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public String generateUniqueSku(UUID tenantId, @Nullable String brandName) {
+        String cleaned = brandName != null
+                ? brandName.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "")
+                : "";
+        String prefix = cleaned.isEmpty()
+                ? "MED"
+                : cleaned.substring(0, Math.min(4, cleaned.length()));
+        for (int i = 1; i < 1000; i++) {
+            String candidate = "PF-" + prefix + "-" + String.format("%03d", i);
+            if (!medicineItemRepository.existsByTenantIdAndSkuIgnoreCase(tenantId, candidate)) {
+                return candidate;
+            }
+        }
+        return "PF-" + prefix + "-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(Locale.ROOT);
+    }
+
+    @Override
     @Transactional
     public CatalogDtos.MedicineItemDto createMedicine(CatalogDtos.UpsertMedicineRequest request) {
         UUID tenantId = SecurityUtils.currentTenantId();
-        String sku = request.sku().trim().toUpperCase();
+        String sku = (request.sku() != null && !request.sku().isBlank())
+                ? request.sku().trim().toUpperCase(Locale.ROOT)
+                : generateUniqueSku(tenantId, request.brandName());
         if (medicineItemRepository.existsByTenantIdAndSkuIgnoreCase(tenantId, sku)) {
             throw new BusinessRuleException("DUPLICATE_SKU", "Medicine SKU already exists: " + sku);
         }
@@ -187,7 +213,9 @@ public class CatalogServiceImpl implements CatalogService {
         MedicineItem item = medicineItemRepository.findByIdAndTenantId(id, tenantId)
                 .orElseThrow(() -> new NotFoundException("Medicine item not found: " + id));
 
-        String sku = request.sku().trim().toUpperCase();
+        String sku = (request.sku() != null && !request.sku().isBlank())
+                ? request.sku().trim().toUpperCase(Locale.ROOT)
+                : item.getSku();
         if (!sku.equalsIgnoreCase(item.getSku()) && medicineItemRepository.existsByTenantIdAndSkuIgnoreCase(tenantId, sku)) {
             throw new BusinessRuleException("DUPLICATE_SKU", "Medicine SKU already exists: " + sku);
         }

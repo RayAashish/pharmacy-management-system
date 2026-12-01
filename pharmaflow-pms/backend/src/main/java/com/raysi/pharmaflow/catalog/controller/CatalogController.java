@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/catalog")
@@ -44,6 +45,11 @@ public class CatalogController {
     @GetMapping("/salts")
     public List<CatalogDtos.SaltComponentDto> listDistinctSalts() {
         return catalogService.listDistinctSalts();
+    }
+
+    @GetMapping("/suggest-sku")
+    public Map<String, String> suggestSku(@RequestParam(required = false) @Nullable String brandName) {
+        return Map.of("sku", catalogService.suggestSku(brandName));
     }
 
     @GetMapping("/{id}")

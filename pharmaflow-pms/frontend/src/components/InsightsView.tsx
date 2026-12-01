@@ -297,6 +297,57 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
             </div>
           </div>
 
+          {/* Accounts Payable & Customer Receivables Working Capital Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white border border-[#FECACA] rounded-lg p-3 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-[#B91C1C]">
+                  Accounts Payable (Distributors)
+                </div>
+                <div className="text-lg font-bold font-mono-num text-[#B91C1C] mt-0.5">
+                  {formatMoney(overview.totalDistributorPayables ?? 0, currency)}
+                </div>
+                <div className="text-[10px] text-[#64748B] font-mono-num">
+                  Due in 7d (incl. overdue): {formatMoney(overview.payablesDueNext7Days ?? 0, currency)}
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#BFDBFE] rounded-lg p-3 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-[#1D4ED8]">
+                  Customer Receivables (Khata)
+                </div>
+                <div className="text-lg font-bold font-mono-num text-[#1D4ED8] mt-0.5">
+                  {formatMoney(overview.totalCustomerReceivables ?? 0, currency)}
+                </div>
+                <div className="text-[10px] text-[#64748B] font-mono-num">
+                  Credit Collected: {formatMoney(overview.khataCashCollected + overview.khataDigitalCollected, currency)}
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#99F6E4] rounded-lg p-3 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-[#0F766E]">
+                  Net Cash + Receivables vs Payables
+                </div>
+                <div className="text-lg font-bold font-mono-num text-[#0F172A] mt-0.5">
+                  {formatMoney(
+                    overview.netCashInHand +
+                      overview.bankDigitalSettlement +
+                      (overview.totalCustomerReceivables ?? 0) -
+                      (overview.totalDistributorPayables ?? 0),
+                    currency
+                  )}
+                </div>
+                <div className="text-[10px] text-[#64748B] font-mono-num">
+                  Cash + Bank + Khata minus Distributor Dues
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Payment Split + Daily Profit & Peak Hours */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Payment Breakdown */}

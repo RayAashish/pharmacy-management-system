@@ -9,6 +9,7 @@ import jakarta.persistence.Table;
 import org.hibernate.annotations.TenantId;
 import org.jspecify.annotations.Nullable;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -42,6 +43,18 @@ public class Supplier {
     @Column(name = "active", nullable = false)
     private boolean active = true;
 
+    @Column(name = "payable_balance", nullable = false, precision = 14, scale = 2)
+    private BigDecimal payableBalance = BigDecimal.ZERO;
+
+    @Column(name = "default_credit_days", nullable = false)
+    private int defaultCreditDays = 30;
+
+    @Column(name = "gst_vat_number", length = 60)
+    private @Nullable String gstVatNumber;
+
+    @Column(name = "bank_or_upi_details", length = 255)
+    private @Nullable String bankOrUpiDetails;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -62,6 +75,14 @@ public class Supplier {
     public void setAddress(String address) { this.address = address; }
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
+    public BigDecimal getPayableBalance() { return payableBalance; }
+    public void setPayableBalance(BigDecimal payableBalance) { this.payableBalance = payableBalance; }
+    public int getDefaultCreditDays() { return defaultCreditDays; }
+    public void setDefaultCreditDays(int defaultCreditDays) { this.defaultCreditDays = defaultCreditDays; }
+    public @Nullable String getGstVatNumber() { return gstVatNumber; }
+    public void setGstVatNumber(@Nullable String gstVatNumber) { this.gstVatNumber = gstVatNumber; }
+    public @Nullable String getBankOrUpiDetails() { return bankOrUpiDetails; }
+    public void setBankOrUpiDetails(@Nullable String bankOrUpiDetails) { this.bankOrUpiDetails = bankOrUpiDetails; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 }
